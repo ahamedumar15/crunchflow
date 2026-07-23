@@ -7,29 +7,33 @@
 Requires Python 3 reachable as `python`, `python3`, or the Windows `py` launcher (the hook tries all three).
 
 ```
-/plugin marketplace add <path-or-repo of this folder's parent>
+# straight from GitHub (once published):
+/plugin marketplace add <your-github-username>/<repo>
+# …or from a local clone (the repo root ships .claude-plugin/marketplace.json):
+/plugin marketplace add <path to this repo>
+
 /plugin install crunchflow@codecrunch
 ```
 
-The parent folder ships `.claude-plugin/marketplace.json`, so `add` works on the local path directly.
-
 ## Use
 
+Plugin commands are namespaced by the plugin, so every command is `/crunchflow:…`:
+
 ```
-/crunch "expense tracker API"        # full pipeline
-/crunch "expense tracker API" --quick# demo mode: 1 architect, ≤3 tasks (~5 min)
-/crunch-status                       # stage lights, tasks, audit trail
-/crunch-approve                      # the human gate — nothing builds without it
+/crunchflow:crunch "expense tracker API"         # full pipeline
+/crunchflow:crunch "expense tracker API" --quick # demo mode: 1 architect, ≤3 tasks (~5 min)
+/crunchflow:crunch-status                        # stage lights, tasks, audit trail
+/crunchflow:crunch-approve                       # the human gate — nothing builds without it
 ```
 
 ## The pipeline
 
 ```
-/crunch "idea"
+/crunchflow:crunch "idea"
   1. Analyst            -> docs/01-brief.md
   2. Architect ×3       -> compete (speed / simplicity / scalability)
      Judge              -> merges best -> docs/02-spec.md + SPEC SCORE
-  3. HUMAN GATE         -> you review/edit, then /crunch-approve
+  3. HUMAN GATE         -> you review/edit, then /crunchflow:crunch-approve
   4. Planner            -> docs/03-tasks.md (tasks + test criteria + allowed files)
   5. Developer (TDD)    -> failing test first -> code until green
   6. QA (trusts nobody) -> own tests + mutation spot-check + smoke test
@@ -49,7 +53,7 @@ Prompts are suggestions; **hooks are physics**. `hooks/gate.py` runs before ever
 - **One state, no races:** all writers (cf_state.py *and* the gate's audit log) serialize through `.crunchflow/state.lock`, so the three parallel architects can't erase each other's updates.
 - **Recovery is a command, not surgery:** a finished or failed run is archived with `cf_state.py reset` (`--force` to abandon a live one) — no hand-deleting state files.
 
-**The honest boundary.** Two things are enforced by *discipline*, not the OS, and it's worth being straight about them. (1) The gate governs Claude's file-editing tools, not `Bash` — it doesn't parse shell redirects, so it can't stop a raw `echo > src/x`; the pipeline simply never authors code that way (agents write with `Write`/`Edit`). (2) `/crunch-approve` is the *workflow* gate: `cf_state.py approve` flips the approval flag and the orchestrator is instructed to stop and hand off to a human there — any actor that can run the script could flip it, so the human step is a flow the pipeline is built around, not a cryptographic lock. The genuine *physics* is the `src/`-lock-until-approved and the per-task scope guard on the editing tools — that's what no prompt can talk past.
+**The honest boundary.** Two things are enforced by *discipline*, not the OS, and it's worth being straight about them. (1) The gate governs Claude's file-editing tools, not `Bash` — it doesn't parse shell redirects, so it can't stop a raw `echo > src/x`; the pipeline simply never authors code that way (agents write with `Write`/`Edit`). (2) `/crunchflow:crunch-approve` is the *workflow* gate: `cf_state.py approve` flips the approval flag and the orchestrator is instructed to stop and hand off to a human there — any actor that can run the script could flip it, so the human step is a flow the pipeline is built around, not a cryptographic lock. The genuine *physics* is the `src/`-lock-until-approved and the per-task scope guard on the editing tools — that's what no prompt can talk past.
 
 ## Test the governance layer
 
