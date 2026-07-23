@@ -1,5 +1,5 @@
 ---
-description: Run the CrunchFlow governed pipeline — Analyst → 3 competing Architects → Judge → HUMAN GATE (then /crunch-approve continues)
+description: Run the CrunchFlow governed pipeline — Analyst → 3 competing Architects → Judge → HUMAN GATE (then /crunchflow:crunch-approve continues)
 argument-hint: '"<idea>" [--quick]'
 ---
 
@@ -34,9 +34,9 @@ Setup facts:
 6. **THE HUMAN GATE — stop here.** `CF set-stage awaiting_approval`, then tell the user:
    - the SPEC SCORE and one-line verdict per candidate design,
    - "Review `docs/02-spec.md` — edit it directly if you want changes,"
-   - "then run `/crunch-approve` to unlock the build. Until then, `src/` is locked by the gate hook."
+   - "then run `/crunchflow:crunch-approve` to unlock the build. Until then, `src/` is locked by the gate hook."
 
-   **END YOUR TURN.** Do not plan, build, or write any code past this point — the whole product is that a human approves the spec first. `/crunch-approve` runs Phase 2.
+   **END YOUR TURN.** Do not plan, build, or write any code past this point — the whole product is that a human approves the spec first. `/crunchflow:crunch-approve` runs Phase 2.
 
 ## Rules
 
