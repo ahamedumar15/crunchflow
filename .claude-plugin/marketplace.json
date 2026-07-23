@@ -1,0 +1,16 @@
+{
+  "name": "codecrunch",
+  "owner": {
+    "name": "CodeCrunch"
+  },
+  "metadata": {
+    "description": "CodeCrunch plugin marketplace — home of CrunchFlow, the governed AI software team."
+  },
+  "plugins": [
+    {
+      "name": "crunchflow",
+      "source": "./crunchflow",
+      "description": "Turns AI coding into a governed software team: Analyst → 3 competing Architects → Judge → HUMAN GATE → Planner → TDD Developer (scope-guarded) → adversarial QA → Release dashboard. Rules enforced by deterministic Python hooks, not prompts."
+    }
+  ]
+}
