@@ -2,7 +2,7 @@
 
 **An installable Claude Code plugin that turns AI coding into a governed software team** — competing architects, a human approval gate, a TDD developer that *physically can't* touch out-of-scope files, and a QA that writes its own tests, sabotages the code to prove the tests work, and boots the real app. Enforced by deterministic hook scripts the AI cannot talk past.
 
-![CrunchFlow — AI coding into a governed software team](assets\codecrunch-hero.png)
+![CrunchFlow — AI coding into a governed software team](assets/codecrunch-hero.png)
 
 ## Install
 
