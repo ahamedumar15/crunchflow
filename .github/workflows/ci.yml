@@ -40,7 +40,9 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install ruff
-        run: pip install ruff
+        # Pinned deliberately: an unpinned linter turns "a new ruff release"
+        # into "CI is red on a day nobody touched the code". Bump on purpose.
+        run: pip install ruff==0.16.6
       - name: Lint (errors and undefined names)
         run: ruff check .
       - name: Validate plugin manifests and hook wiring

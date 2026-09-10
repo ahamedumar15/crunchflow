@@ -8,6 +8,10 @@ CI because the local suite had nothing to say about them.
 This is deliberately conservative: it flags only the unambiguous cases, so it
 can under-report relative to ruff but never contradict it. It uses the stdlib
 ast module and nothing else.
+
+Cross-checked against ruff 0.16.6 by planting both historical failures in a
+real file: ruff reported F401 and F841, and this module named the same two
+symbols. On the clean tree both agree there is nothing to report.
 """
 import ast
 import os
