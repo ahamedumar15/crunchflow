@@ -12,6 +12,7 @@ open, and eight lines are cheaper than that risk.
 import datetime
 import json
 import os
+import re
 
 AUDIT_BASENAME = "audit.jsonl"
 TRANSCRIPT_POINTER = "transcript.path"
@@ -188,3 +189,68 @@ def spec_sha256(cwd=None, rel="docs/02-spec.md"):
             return hashlib.sha256(f.read()).hexdigest()
     except OSError:
         return None
+
+
+# --- what the human is actually authorising -------------------------------
+# The spec's "How to run" section is a file in the working tree, and QA used
+# to boot the app with whatever it said, verbatim. That makes a cloned repo's
+# spec a command-execution vector. So the commands are extracted at approval
+# time, shown to the human as part of what they approve, and recorded in
+# state.json — QA runs the recorded strings, never the current file.
+
+RUN_HEADING_RE = re.compile(r"^#{1,6}\s*how\s+to\s+run\b", re.IGNORECASE)
+HEADING_RE = re.compile(r"^#{1,6}\s")
+CODE_SPAN_RE = re.compile(r"`([^`\n]+)`")
+BOOT_WORDS = ("boot", "run", "start", "serve", "launch")
+
+
+def extract_run_commands(cwd=None, rel="docs/02-spec.md"):
+    """{"boot": ..., "test": ...} lifted from the spec's How to run section.
+
+    Understands the documented shape - a label plus a backticked command, e.g.
+    `- Boot: ` + backticks - and falls back to the first two lines of a fenced
+    block. Returns only what it actually found; the caller decides whether
+    that is enough.
+    """
+    path = os.path.join(cwd or os.getcwd(), *rel.split("/"))
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            text = f.read()
+    except OSError:
+        return {}
+
+    block, collecting = [], False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if RUN_HEADING_RE.match(stripped):
+            collecting = True
+            continue
+        if collecting and HEADING_RE.match(stripped):
+            break
+        if collecting:
+            block.append(line)
+
+    found, fenced, in_fence = {}, [], False
+    for line in block:
+        stripped = line.strip()
+        if stripped.startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            if stripped:
+                fenced.append(stripped)
+            continue
+        for span in CODE_SPAN_RE.findall(line):
+            label = line[:line.index("`" + span)].lower()
+            if "test" in label:
+                kind = "test"
+            elif any(word in label for word in BOOT_WORDS):
+                kind = "boot"
+            else:
+                continue
+            found.setdefault(kind, span.strip())
+    if fenced:
+        found.setdefault("boot", fenced[0])
+        if len(fenced) > 1:
+            found.setdefault("test", fenced[1])
+    return found

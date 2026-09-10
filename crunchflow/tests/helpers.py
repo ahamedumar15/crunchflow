@@ -10,8 +10,18 @@ GATE = os.path.join(ROOT, "hooks", "gate.py")
 MUTATE = os.path.join(ROOT, "scripts", "mutate.py")
 DASHBOARD = os.path.join(ROOT, "scripts", "dashboard.py")
 
-SPEC_BODY = "\n".join(["# Spec: thing", "SPEC SCORE: 9/10"]
-                      + ["- AC-1.%d: something measurable" % i for i in range(1, 12)]) + "\n"
+# A spec realistic enough to be approvable: approve() refuses one whose
+# "How to run" section names no command, because QA executes those verbatim.
+SPEC_BODY = "\n".join(
+    ["# Spec: thing", "SPEC SCORE: 9/10"]
+    + ["- AC-1.%d: something measurable" % i for i in range(1, 12)]
+    + ["## How to run",
+       "- Boot: `python src/app.py`",
+       "- Tests: `python -m unittest discover -s tests`"]
+) + "\n"
+SPEC_WITHOUT_COMMANDS = "\n".join(
+    ["# Spec: thing", "SPEC SCORE: 9/10"]
+    + ["- AC-1.%d: something measurable" % i for i in range(1, 12)]) + "\n"
 
 
 TAMPERED_SPEC = SPEC_BODY.replace("something measurable",

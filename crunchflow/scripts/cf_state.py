@@ -29,6 +29,7 @@ Usage:
   python cf_state.py spec-score <n>
   python cf_state.py approve                      # HUMAN gate - hash-binds the spec
   python cf_state.py verify-spec                  # does the spec still match approval?
+  python cf_state.py commands [--key boot|test]    # what approval authorised QA to run
   python cf_state.py start-task --id T1 --title "..." --files "src/a.py,tests/test_a.py"
   python cf_state.py complete-task
   python cf_state.py request-file <path> --reason "..."   # max 3 grants per task
@@ -80,6 +81,19 @@ PRECONDITIONS = {
 }
 
 SPEC_DOC = "docs/02-spec.md"
+UNRUNNABLE_SPEC = """cf_state: cannot approve - no runnable command found in the
+'## How to run' section of %s.
+
+QA executes those commands verbatim, so they are recorded at approval time and
+never re-read from the file afterwards - a spec that arrives with a cloned
+repository is untrusted input. The spec must therefore name them explicitly:
+
+  ## How to run
+  - Boot: `python src/app.py`
+  - Tests: `python -m unittest discover -s tests`
+
+(This is checks 6 and 7 of the spec linter - an unrunnable spec was never
+approvable in the first place.)"""
 MIN_SPEC_LINES = 10     # a spec a human can meaningfully approve
 MAX_QA_LOOPS = 3
 MAX_AUDIT = 500         # display window in state.json; the real trail is audit.jsonl
@@ -300,17 +314,31 @@ def cmd_approve(_args):
             "An empty spec waved through by a human is worse than no gate at all."
             % (SPEC_DOC, len(lines), MIN_SPEC_LINES)
         )
+    commands = common.extract_run_commands()
+    if not commands:
+        sys.exit(UNRUNNABLE_SPEC % SPEC_DOC)
     digest = common.spec_sha256()
     state["spec_approved"] = True
     state["spec_sha256"] = digest
     state["spec_approved_at"] = now()
+    state["approved_commands"] = commands
     state["stage"] = "planner"
     audit(state, "human", "SPEC_APPROVED", "%s sha256=%s" % (SPEC_DOC, digest))
+    audit(state, "human", "APPROVED_COMMANDS",
+          "; ".join("%s=%s" % (k, v) for k, v in sorted(commands.items())))
     audit(state, "human", "STAGE", "awaiting_approval -> planner")
     save(state)
     print("spec approved by human (sha256 %s...). Stage -> planner." % digest[:12])
     print("The gate now denies src/ and tests/ writes if %s changes by a single byte."
           % SPEC_DOC)
+    print("")
+    print("Authorised to execute (recorded in state; QA uses these, not the file):")
+    for kind in ("boot", "test"):
+        if commands.get(kind):
+            print("  %-6s %s" % (kind + ":", commands[kind]))
+        else:
+            print("  %-6s none named in the spec - QA must report that it could not %s"
+                  % (kind + ":", "boot the app" if kind == "boot" else "run the tests"))
 
 
 def cmd_verify_spec(_args):
@@ -329,6 +357,28 @@ def cmd_verify_spec(_args):
                  "bytes are restored, or a human re-approves."
                  % (SPEC_DOC, approved, current))
     print("spec matches approval (sha256 %s...)." % current[:12])
+
+
+def cmd_commands(args):
+    """The commands a human authorised at the approval gate.
+
+    Agents take boot/test commands from here, never by parsing
+    docs/02-spec.md: the file can change after approval, and a spec that
+    arrives with a cloned repository is untrusted input.
+    """
+    state = load()
+    if not state or not state.get("spec_approved"):
+        sys.exit("cf_state: no approved spec - no command has been authorised yet.")
+    commands = state.get("approved_commands") or {}
+    if args.key:
+        value = commands.get(args.key)
+        if not value:
+            sys.exit("cf_state: the approved spec names no %s command. Report that "
+                     "rather than inventing one." % args.key)
+        print(value)
+        return
+    for kind in ("boot", "test"):
+        print("%-6s %s" % (kind + ":", commands.get(kind) or "(none authorised)"))
 
 
 def cmd_start_task(args):
@@ -570,6 +620,10 @@ def main():
     s = sub.add_parser("verify-spec")
     s.set_defaults(fn=cmd_verify_spec)
 
+    s = sub.add_parser("commands")
+    s.add_argument("--key", choices=["boot", "test"])
+    s.set_defaults(fn=cmd_commands)
+
     s = sub.add_parser("start-task")
     s.add_argument("--id", required=True)
     s.add_argument("--title", required=True)
@@ -612,7 +666,7 @@ def main():
 
     args = p.parse_args()
 
-    if args.cmd in ("show", "timings", "verify-spec"):  # read-only: no lock needed
+    if args.cmd in ("show", "timings", "verify-spec", "commands"):  # read-only: no lock needed
         args.fn(args)
         return
 

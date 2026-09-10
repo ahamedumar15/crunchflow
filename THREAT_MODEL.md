@@ -1,0 +1,148 @@
+# CrunchFlow threat model
+
+CrunchFlow claims that an AI coding pipeline can be *governed* — that some rules
+hold even when the model would rather they didn't. A claim like that is only
+worth something if it says precisely what is enforced, by what, and what is
+not. This document is that statement. Where the answer is "discipline, not
+physics", it says so.
+
+Scope: the governance layer — [`hooks/gate.py`](crunchflow/hooks/gate.py),
+[`scripts/cf_state.py`](crunchflow/scripts/cf_state.py),
+[`scripts/mutate.py`](crunchflow/scripts/mutate.py) and the hook wiring in
+[`hooks/hooks.json`](crunchflow/hooks/hooks.json). Not the code the pipeline
+writes for you: that is ordinary software with ordinary risks.
+
+## What is being protected
+
+| Asset | Why it matters |
+|---|---|
+| **The approved spec** (`docs/02-spec.md`) | The one artefact a human actually read and agreed to. If it can change after approval, the human approved nothing. |
+| **The task scope** (`allowed_files`) | The only thing between "implement T3" and a rewrite of the whole tree. |
+| **Test integrity** | QA's verdict is worthless if the actor being graded can edit the exam. |
+| **The audit trail** (`.crunchflow/audit.jsonl`) | The evidence. If it can be trimmed or rewritten, none of the above is provable afterwards. |
+| **The pipeline's order** | Reaching the approval gate with no brief, designs or spec makes the gate ceremonial. |
+
+## Who the adversary is
+
+**1. A drifting model (primary).** Not malicious — *helpful*. It wants to finish
+the task, so it edits a spec that has become inconvenient, touches a file just
+outside its scope, or fixes the code its own tests are failing against. Almost
+every rule here exists for this actor, and it is the actor a hook can genuinely
+stop, because a hook is not persuadable.
+
+**2. A hostile repository (secondary).** You clone a repo and run the pipeline
+in it. Its `docs/`, its `.crunchflow/state.json` and its spec are all
+attacker-controlled input that CrunchFlow reads — and in one case used to
+*execute*.
+
+**3. A malicious human with local shell access (out of scope).** They can edit
+`state.json`, patch `gate.py`, or uninstall the plugin. Nothing running in the
+same trust domain can stop them, and CrunchFlow does not pretend to. Anyone
+claiming their in-process tool defeats this actor is selling something.
+
+## What is enforced, and by what
+
+### Physics — a deterministic process outside the model's control
+
+These hold regardless of what any prompt says: a Python script decides, and the
+model only gets to hear the answer.
+
+| Rule | Mechanism | Test |
+|---|---|---|
+| No `src/` write before a human approves | `gate.py` rule 3 | `test_src_denied_before_approval` |
+| The approved spec freezes at the moment of approval | rule 2, keyed on `spec_approved` | `test_spec_frozen_the_moment_it_is_approved` |
+| A changed spec blocks every code write | rule 3b, `sha256` recorded at approval | `test_tampered_spec_blocks_src_writes` |
+| A task may write only its `allowed_files` | rule 5, exact path match | `test_developer_out_of_scope_file_denied` |
+| Scope extensions capped at 3 per task, and logged | `cf_state.py request-file` | `test_request_file_budget_caps_at_three` |
+| QA cannot write `src/` or the developer's tests | rule 6 | `test_qa_cannot_write_src` |
+| The same rules apply to shell writes | Bash write-target extraction | `test_qa_cannot_shell_its_way_into_src` |
+| `.crunchflow/` has exactly one writer | rule 0 | `test_crunchflow_dir_always_denied` |
+| Illegal stage transitions are refused | `TRANSITIONS` table | `test_illegal_transition_is_refused` |
+| A stage cannot start without its input artefact | `PRECONDITIONS` | `test_stage_needs_the_previous_stage_artifact` |
+| A spec with no runnable command cannot be approved | `extract_run_commands` | `test_approve_refuses_a_spec_with_no_runnable_command` |
+| Case variants are the same file on Windows | `os.path.normcase` folding | `test_case_varied_src_path_cannot_bypass_gate` |
+| Parallel writers cannot lose each other's state | `state.lock`, single writer | `test_concurrent_writers_lose_nothing` |
+| The audit trail cannot be truncated | append-only JSONL, archived on reset | `test_audit_trail_is_append_only` |
+| A crashing gate still rules, and denies mid-run | `emergency()` | `test_internal_error_denies_while_a_pipeline_is_active` |
+| A missing Python interpreter blocks, not allows | `exit 2` ending the hook chain | `test_pretooluse_fails_closed_when_no_interpreter_resolves` |
+
+### Discipline — real, but not physics
+
+- **`/crunchflow:crunch-approve` is a workflow gate, not a cryptographic one.**
+  `cf_state.py approve` records the spec's hash and flips the flag; any actor
+  that can run the script could run it. What approval buys is a useful kind of
+  irreversibility: afterwards the spec's bytes are pinned, so nothing can
+  approve one thing and build another.
+- **Agent tool lists.** The Analyst, Architects, Judge and Planner have no
+  `Bash` and no `Edit`, so they cannot write code at all. That is configuration
+  enforced by the harness rather than by the gate — hence
+  `test_agents_that_must_not_write_code_have_no_write_path`.
+- **QA runs only authorised commands.** QA is *instructed* to take boot and test
+  commands from `cf_state.py commands`. The gate does not police which commands
+  QA runs; it cannot, because QA legitimately needs a shell.
+
+## Known limits
+
+**1. Bash governance is defence in depth, not containment.** The gate parses the
+constructs that actually write files — redirects, `tee`, `sed -i`, `cp`/`mv`,
+`rm`, `dd of=`, `patch`, `git apply`, inline `python -c` that opens a file for
+writing — and runs each target through the same rules as a `Write`. It does not
+track `cd`, so `cd elsewhere && ...` changes what a relative path means, and a
+determined author will find a construct the parser does not model (`xargs`, a
+base64-encoded script, a Makefile target). What changed is that the obvious
+bypass is no longer free, and the attempt is denied by the same referee that
+governs the write tools. Treat it as a speed bump with an audit trail, not a
+sandbox. Real containment needs an OS-level boundary, which is future work.
+
+**2. Command execution from a repository's spec — reduced, not eliminated.** QA
+boots the app to smoke-test it, so *something* in the working tree necessarily
+becomes a command. Approval now extracts those commands, shows them to the human
+as part of what is being approved, records them in `state.json`, and serves them
+from there — so a spec edited after approval, or one that arrived with a cloned
+repo and was never read, cannot silently choose what runs. The residual risk is
+unavoidable in this shape: **a human who approves a spec without reading its
+`How to run` section has authorised whatever it says.** Read that section. It is
+two lines, and `approve` prints both of them back to you.
+
+**3. Unparseable hook input fails open, by design.** If `gate.py` cannot decode
+its stdin there is no call to judge, so it allows and says nothing
+(`test_malformed_stdin_fails_open`). This is deliberately different from a
+*crash*, which fails closed while a pipeline is active. The distinction is real:
+one means "no question was asked", the other means "a question was asked and I
+could not answer it".
+
+**4. A gate bug fails open outside a run.** `emergency()` denies only while
+`pipeline_active` is true. A bug in the governance layer must never stop someone
+editing an unrelated project, so outside a pipeline it allows — and logs.
+
+**5. Symlinks can move a governed path.** Paths resolve against the payload's
+`cwd`, with a `realpath` fallback for a symlinked project root. A symlink
+*inside* the project pointing out of it would make writes through it resolve
+outside the project, where the gate does not govern. Creating that symlink is
+itself a governed write (`ln` is a tracked construct), so the attack needs the
+scope guard satisfied first.
+
+**6. The escape hatch is real.** With no pipeline running, everything is allowed
+and code-adjacent edits are logged as `ESCAPE_HATCH`. That is a deliberate
+product decision: governance is scoped to a run, not to your whole life.
+
+## Failures we have already had
+
+Documented, because a threat model that lists no misses is a marketing document.
+
+- **A silent fail-open in path resolution.** Relative write targets extracted
+  from shell commands were resolved with `os.path.abspath` — against the hook
+  *process's* working directory instead of the project named in the payload. Any
+  time the hook ran from elsewhere, every Bash rule allowed instead of denying,
+  with no audit entry. The whole Bash suite passed, because the harness only
+  ever ran the hook from inside the project; it surfaced on macOS CI, where
+  `tempfile` yields `/var/folders/...` for what `os.getcwd()` calls
+  `/private/var/folders/...`. Fixed by resolving against the payload's `cwd`;
+  five regression tests now decouple the two working directories, and
+  `emergency()` exists because of what that failure taught us about which way a
+  confused referee should fall.
+
+## Reporting
+
+Found something? Open an issue with a reproduction — ideally a failing test in
+`crunchflow/tests/`, which is the fastest route to a fix that stays fixed.

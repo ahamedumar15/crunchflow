@@ -36,7 +36,8 @@ Setup facts:
    - the SPEC SCORE and one-line verdict per candidate design,
    - "Review `docs/02-spec.md` — edit it directly if you want changes,"
    - "then run `/crunchflow:crunch-approve` to unlock the build. Until then, `src/` is locked by the gate hook."
-   - that approval records the spec's sha256, so any later edit to `docs/02-spec.md` blocks the build until a human re-approves.
+   - that approval records the spec's sha256, so any later edit to `docs/02-spec.md` blocks the build until a human re-approves,
+   - **and the exact boot/test commands the spec names** — quote them, because approving the spec authorises those two strings to be executed. If the spec names neither, `approve` refuses it; send the Judge back rather than hand-editing the spec.
 
    **END YOUR TURN.** Do not plan, build, or write any code past this point — the whole product is that a human approves the spec first. `/crunchflow:crunch-approve` runs Phase 2.
 

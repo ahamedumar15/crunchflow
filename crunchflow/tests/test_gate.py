@@ -7,8 +7,8 @@ import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from helpers import (TAMPERED_SPEC, bash_gate, cf, decision, events, gate,
-                     read_state, write_spec)
+from helpers import (TAMPERED_SPEC, audit_entries, bash_gate, cf, decision,
+                     events, gate, read_state, write_spec)
 
 
 class GateTest(unittest.TestCase):
@@ -403,6 +403,49 @@ class GateTest(unittest.TestCase):
                             "ls -la src/"):
                 r = bash_gate(self.cwd, command, run_from=elsewhere)
                 self.assertEqual(decision(r), "allow", "false positive: %s" % command)
+
+
+    # -- a referee that crashes must still make a ruling ---------------------
+    #
+    # The silent fail-open is the failure mode that matters: a write the gate
+    # could not evaluate must not slip through unjudged and unlogged. These
+    # tests crash the gate on purpose, with a tool_input shape it cannot
+    # parse, and assert which way it falls.
+
+    def crash_payload(self):
+        return json.dumps({"tool_name": "Bash",
+                           "tool_input": {"command": {"not": "a string"}},
+                           "cwd": self.cwd})
+
+    def test_internal_error_denies_while_a_pipeline_is_active(self):
+        cf(self.cwd, "init", "--idea", "x")
+        r = gate(self.cwd, "", raw_stdin=self.crash_payload())
+        self.assertEqual(r.returncode, 0, "the hook must still exit cleanly")
+        self.assertEqual(decision(r), "deny")
+        self.assertIn("could not evaluate", r.stdout)
+        self.assertIn("GATE_ERROR", events(self.cwd))
+
+    def test_internal_error_allows_when_no_pipeline_is_running(self):
+        """A bug in the gate must never stop work in an unrelated project."""
+        r = gate(self.cwd, "", raw_stdin=self.crash_payload())
+        self.assertEqual(r.returncode, 0)
+        self.assertEqual(decision(r), "allow")
+
+    def test_internal_error_is_recorded_with_its_cause(self):
+        cf(self.cwd, "init", "--idea", "x")
+        gate(self.cwd, "", raw_stdin=self.crash_payload())
+        detail = [e["detail"] for e in audit_entries(self.cwd)
+                  if e["event"] == "GATE_ERROR"]
+        self.assertTrue(detail)
+        self.assertIn("DENIED (fail closed)", detail[0])
+        self.assertIn("Error", detail[0], "the exception type belongs in the trail")
+
+    def test_unparseable_stdin_still_fails_open_deliberately(self):
+        """Distinct from a crash: with no readable payload there is no call to
+        judge, so blocking would be superstition rather than governance."""
+        cf(self.cwd, "init", "--idea", "x")
+        r = gate(self.cwd, "", raw_stdin="this is not json")
+        self.assertEqual(decision(r), "allow")
 
 
 if __name__ == "__main__":

@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python \"${CLAUDE_PLUGIN_ROOT}/hooks/gate.py\" || python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/gate.py\" || py -3 \"${CLAUDE_PLUGIN_ROOT}/hooks/gate.py\""
+            "command": "python \"${CLAUDE_PLUGIN_ROOT}/hooks/gate.py\" || python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/gate.py\" || py -3 \"${CLAUDE_PLUGIN_ROOT}/hooks/gate.py\" || exit 2"
           }
         ]
       },
@@ -15,7 +15,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python \"${CLAUDE_PLUGIN_ROOT}/hooks/gate.py\" || python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/gate.py\" || py -3 \"${CLAUDE_PLUGIN_ROOT}/hooks/gate.py\""
+            "command": "python \"${CLAUDE_PLUGIN_ROOT}/hooks/gate.py\" || python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/gate.py\" || py -3 \"${CLAUDE_PLUGIN_ROOT}/hooks/gate.py\" || exit 2"
           }
         ]
       }
@@ -25,7 +25,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python \"${CLAUDE_PLUGIN_ROOT}/scripts/cf_state.py\" usage --from-hook || python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/cf_state.py\" usage --from-hook || py -3 \"${CLAUDE_PLUGIN_ROOT}/scripts/cf_state.py\" usage --from-hook"
+            "command": "python \"${CLAUDE_PLUGIN_ROOT}/scripts/cf_state.py\" usage --from-hook || python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/cf_state.py\" usage --from-hook || py -3 \"${CLAUDE_PLUGIN_ROOT}/scripts/cf_state.py\" usage --from-hook || exit 0"
           }
         ]
       }

@@ -29,7 +29,7 @@ Base design: <lens> — merged with: <what you grafted, from which lens>
 ## Components
 ## Data model
 ## Interface           (every endpoint/command: input, output, error cases)
-## How to run          (exact boot command + exact test command — QA uses these verbatim)
+## How to run          (label each: `- Boot: <cmd>` and `- Tests: <cmd>`, in backticks)
 ## Acceptance criteria (AC-n.m mapped to every FR-n, edge cases included)
 ## Scoring notes       (one line per candidate design)
 ```
@@ -43,8 +43,9 @@ Check the spec you just wrote, 1 point each, sum = SPEC SCORE out of 10:
 3. Every FR has ≥1 edge-case AC.
 4. Every interface entry lists its error cases.
 5. Data model fields have concrete types.
-6. The boot command is exact and copy-pasteable.
-7. The test command is exact and copy-pasteable.
+6. The boot command is exact, copy-pasteable, and labelled `- Boot: <cmd>` in backticks.
+7. The test command is exact, copy-pasteable, and labelled `- Tests: <cmd>` in backticks.
+   (6 and 7 are load-bearing: `cf_state.py approve` extracts these two strings and **refuses to approve a spec it cannot find them in**. They become the only commands QA is authorised to execute.)
 8. Stack has no exotic dependency an AI dev could stumble on.
 9. Non-goals from the brief are restated (scope is fenced).
 10. Spec is under ~150 lines (a human must actually read it at the gate).

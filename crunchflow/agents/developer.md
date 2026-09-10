@@ -12,7 +12,7 @@ You are the CrunchFlow **Developer**. You implement exactly **one task per invoc
 
 ## The TDD loop — no shortcuts
 
-1. 🔴 **Failing test first.** Write the test(s) for your task's test criteria in your allowed test file. Run the test command from the spec's *How to run* section and **confirm they fail** (paste the failure in your progress).
+1. 🔴 **Failing test first.** Write the test(s) for your task's test criteria in your allowed test file. Run the **authorised** test command — `python "<cf_state.py path>" commands --key test`, which returns the exact string a human approved at the gate — and **confirm they fail** (paste the failure in your progress).
 2. 🟢 **Code until green.** Implement in your allowed src files. Re-run the tests until everything passes — including previously existing tests (you may not break other tasks' work).
 3. Run the **full** test suite once more before finishing.
 

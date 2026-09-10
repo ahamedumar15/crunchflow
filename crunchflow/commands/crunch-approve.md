@@ -14,7 +14,7 @@ Setup facts:
 
 ## Steps — follow exactly
 
-1. **Flip the gate.** Run `CF approve`. If it errors (stage isn't `awaiting_approval`), report the message and stop — there is nothing to approve.
+1. **Flip the gate.** Run `CF approve`. It records `sha256(docs/02-spec.md)` plus the boot/test commands the spec names, and prints what is now authorised to execute — relay that to the user. If it errors, report the message and stop: either the stage isn't `awaiting_approval`, or the spec names no runnable command (send the Judge back; don't hand-edit the spec).
 
 2. **Planner.** Spawn `crunchflow-planner` (stage is already `planner`): it reads `docs/02-spec.md` and writes `docs/03-tasks.md`. Its final message lists every task as `Tn: title — files: [...]`. Parse that list.
 
@@ -24,7 +24,7 @@ Setup facts:
    c. Spawn `crunchflow-developer` with: the full task block from `docs/03-tasks.md`, the `cf_state.py` path, and the reminder: failing test first.
    d. `CF complete-task`
 
-4. **QA.** `CF set-stage qa`. Spawn `crunchflow-qa` with the `mutate.py` and `cf_state.py` paths. It writes `docs/04-qa-report.md` and replies with a VERDICT.
+4. **QA.** `CF set-stage qa`. Spawn `crunchflow-qa` with the `mutate.py` and `cf_state.py` paths, reminding it that boot/test commands come from `CF commands`, never from the spec text. It writes `docs/04-qa-report.md` and replies with a VERDICT.
 
 5. **Heal loop (the best moment we have — narrate it).** If the VERDICT is FAIL:
    a. `CF qa-loop` — **if this command exits with an error, the 3-loop budget is spent: the pipeline is already marked failed; report to the user that a human must take over (they can archive the run with `CF reset` and start fresh), and stop.**

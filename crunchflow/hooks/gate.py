@@ -44,6 +44,7 @@ import sys
 
 ALLOW, DENY = "allow", "deny"
 SPEC_DOC = "docs/02-spec.md"
+_PAYLOAD_CWD = None   # remembered as soon as it is parsed, for emergency()
 TASKS_DOC = "docs/03-tasks.md"
 
 
@@ -411,7 +412,9 @@ def main():
 
     tool = data.get("tool_name", "")
     tool_input = data.get("tool_input") or {}
+    global _PAYLOAD_CWD
     cwd = data.get("cwd") or os.getcwd()
+    _PAYLOAD_CWD = cwd
     state = load_state(cwd)
     if state and state.get("pipeline_active"):
         record_transcript(cwd, data)
@@ -448,5 +451,38 @@ def main():
     allow()
 
 
+def emergency(exc):
+    """A referee that crashes must still make a ruling.
+
+    An unevaluated write is precisely what this hook exists to prevent, so a
+    crash fails CLOSED while a pipeline is active. With no pipeline it fails
+    OPEN: a bug in here must never stop someone editing an unrelated project,
+    and outside a run the gate only logs anyway.
+
+    (Unparseable stdin is a different case and is deliberately left open in
+    main(): if the payload cannot be read, there is no call to judge.)
+    """
+    cwd = _PAYLOAD_CWD or os.getcwd()
+    detail = "%s: %s" % (type(exc).__name__, exc)
+    try:
+        state = load_state(cwd)
+    except Exception:  # noqa: BLE001 - nothing may escape the last-chance handler
+        state = None
+    if state and state.get("pipeline_active"):
+        append_audit(cwd, "GATE_ERROR", "DENIED (fail closed) - " + detail)
+        deny("the gate could not evaluate this call (%s). A pipeline is active, so "
+             "the call is denied rather than silently allowed. Fix the input, or "
+             "archive the run with 'cf_state.py reset --force' if the gate is stuck."
+             % detail)
+    if state is not None:
+        append_audit(cwd, "GATE_ERROR", "allowed (no active pipeline) - " + detail)
+    allow()
+
+
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except SystemExit:
+        raise            # decide()/allow() exit deliberately
+    except Exception as exc:  # noqa: BLE001 - see emergency()
+        emergency(exc)
