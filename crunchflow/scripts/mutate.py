@@ -7,6 +7,8 @@ tools, with its own backup + restore, so gate.py's "QA never writes src/"
 rule stays absolute.
 
   python mutate.py sabotage [--dir src] [--seed N]   # backup, flip 1 line
+      (--dir defaults to the project's configured code roots, so it finds the
+       code in a Java or Node layout as readily as in src/)
   python mutate.py restore                           # put the original back
   python mutate.py status                            # is a mutation live?
 
@@ -25,6 +27,9 @@ import random
 import re
 import shutil
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import cf_common as common  # noqa: E402  (sys.path must be set before this import)
 
 EXTS = (".py", ".js", ".ts", ".jsx", ".tsx", ".mjs", ".cs", ".java", ".go", ".rb")
 BACKUP_DIR = os.path.join(".crunchflow", "backups")
@@ -77,16 +82,28 @@ def candidate_lines(lines):
     return out
 
 
+def code_roots(explicit):
+    """Where the project's code actually lives (config, unless told otherwise)."""
+    if explicit:
+        return [explicit]
+    roots = common.load_config().get("code_roots") or ["src"]
+    return [os.path.join(*root.split("/")) for root in roots]
+
+
 def cmd_sabotage(args):
     if os.path.exists(RECORD):
         sys.exit("mutate: a mutation is already live - run 'restore' first.")
+    roots = code_roots(args.dir)
     files = []
-    for root, _dirs, names in os.walk(args.dir):
-        for n in names:
-            if n.endswith(EXTS):
-                files.append(os.path.join(root, n))
+    for base in roots:
+        for root, _dirs, names in os.walk(base):
+            for n in names:
+                if n.endswith(EXTS):
+                    files.append(os.path.join(root, n))
     if not files:
-        sys.exit("mutate: no source files found under '%s'." % args.dir)
+        sys.exit("mutate: no source files found under %s. If the code lives "
+                 "elsewhere, set the roots: cf_state.py config --code-roots ..."
+                 % ", ".join("'%s'" % r for r in roots))
 
     rng = random.Random(args.seed)
     rng.shuffle(files)
@@ -169,7 +186,8 @@ def main():
     sub = p.add_subparsers(dest="cmd", required=True)
 
     s = sub.add_parser("sabotage")
-    s.add_argument("--dir", default="src")
+    s.add_argument("--dir", default=None,
+                   help="one root to sabotage (default: the configured code roots)")
     s.add_argument("--seed", type=int, default=None)
     s.set_defaults(fn=cmd_sabotage)
 

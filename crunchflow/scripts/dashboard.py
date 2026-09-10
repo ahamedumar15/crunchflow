@@ -135,6 +135,20 @@ def usage_table(state):
             "<th>Cache read</th><th>Cache write</th></tr>%s</table>" % "".join(rows))
 
 
+def layout_table(state):
+    """Which paths this run was governed under - the boundary itself."""
+    config = state.get("config") or common.load_config()
+    rows = [
+        ("Code roots", ", ".join(config.get("code_roots") or [])),
+        ("Test roots", ", ".join(config.get("test_roots") or [])),
+        ("QA tests", config.get("qa_test_root") or ""),
+        ("Docs", config.get("docs_root") or ""),
+    ]
+    return "<table>%s</table>" % "".join(
+        "<tr><th>%s</th><td><code>%s</code></td></tr>" % (esc(k), esc(v))
+        for k, v in rows)
+
+
 def commands_table(state):
     """What approving the spec authorised to be executed."""
     commands = state.get("approved_commands") or {}
@@ -190,6 +204,7 @@ def render(state, entries):
 <h2>Pipeline</h2>%s
 <h2>Vitals</h2><div class="cards">%s</div>
 <h2>Tasks &amp; traceability</h2>%s
+<h2>Governed layout (the paths the gate policed for this run)</h2>%s
 <h2>Approved commands (the only strings QA is authorised to execute)</h2>%s
 <h2>Measured stage durations (from the audit trail’s own timestamps)</h2>%s
 <h2>Token usage (summed from the harness transcript, not self-reported)</h2>%s
@@ -198,7 +213,7 @@ def render(state, entries):
 .crunchflow/audit.jsonl (append-only, never truncated)</p>
 </body></html>""" % (CSS, esc(state.get("idea", "?")), esc(state.get("mode", "full")),
                      esc(state.get("started", "?")), stage_lights(state), cards_html,
-                     tasks_table(state), commands_table(state),
+                     tasks_table(state), layout_table(state), commands_table(state),
                      timings_table(entries), usage_table(state),
                      len(entries), audit_table(entries))
 

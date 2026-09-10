@@ -8,15 +8,19 @@ persuaded, prompted, or tricked.
 
 Rules (top-down, one implementation shared by the file tools and Bash):
   0. .crunchflow/** is written only via cf_state.py           -> DENY
-  1. No pipeline active: src/tests edits allowed but LOGGED   -> ALLOW (escape hatch)
-  2. docs/02-spec.md is frozen the moment a human approves it;
-     docs/03-tasks.md is frozen once building starts           -> DENY
-  3. No src/ writes before the human approved the spec        -> DENY
+  1. No pipeline active: code/test edits allowed but LOGGED   -> ALLOW (escape hatch)
+  2. The spec is frozen the moment a human approves it;
+     the task list is frozen once building starts             -> DENY
+  3. No code writes before the human approved the spec        -> DENY
   3b. Approved spec changed on disk (sha256 mismatch)          -> DENY code writes
-  4. src/ writes only happen in the developer stage           -> DENY
+  4. Code writes only happen in the developer stage           -> DENY
   5. Developer: only the current task's allowed_files         -> DENY out of scope
-  6. QA: never writes src/, own tests go in tests/qa/ only    -> DENY
+  6. QA: never writes code, own tests go in the QA root only  -> DENY
   7. Everything else                                          -> ALLOW (+ audit log)
+
+Which paths count as code, tests, QA tests and docs comes from
+.crunchflow/config.json (defaults: src/, tests/, tests/qa/, docs/), so the
+gate governs a Java or Node layout as readily as the one it shipped with.
 
 **Bash is governed too.** The gate extracts the write *targets* of a shell
 command (redirects, tee, sed -i, cp/mv, rm, dd of=, patch, git apply/checkout,
@@ -43,9 +47,23 @@ import shlex
 import sys
 
 ALLOW, DENY = "allow", "deny"
-SPEC_DOC = "docs/02-spec.md"
+
+# The layout this gate polices, overridable per project via
+# .crunchflow/config.json - which is written only through cf_state.py, so a
+# model cannot widen its own scope (rule 0). The defaults are what CrunchFlow
+# shipped with, so a project without a config behaves exactly as before.
+#
+# The config is parsed here rather than imported from scripts/cf_common.py for
+# the same reason append_audit is duplicated: an import error in the referee
+# would fail the whole governance layer open. Both readers parse the same file,
+# so there is still one source of truth - the file.
+DEFAULTS = {
+    "code": ("src",),
+    "test": ("tests",),
+    "qa": "tests/qa",
+    "docs": "docs",
+}
 _PAYLOAD_CWD = None   # remembered as soon as it is parsed, for emergency()
-TASKS_DOC = "docs/03-tasks.md"
 
 
 def now():
@@ -76,9 +94,65 @@ def load_state(cwd):
         return None
 
 
-def spec_digest(cwd):
+def fold(path):
+    """Case-fold and slash-normalise a prefix for comparison (see to_rel)."""
+    text = str(path).replace("\\", "/").strip("/")
+    return os.path.normcase(text).replace("\\", "/")
+
+
+def load_config(cwd):
+    """The governed layout for this project, already folded for comparison."""
+    config = {"code": list(DEFAULTS["code"]), "test": list(DEFAULTS["test"]),
+              "qa": DEFAULTS["qa"], "docs": DEFAULTS["docs"]}
     try:
-        with open(os.path.join(cwd, *SPEC_DOC.split("/")), "rb") as f:
+        with open(os.path.join(cwd, ".crunchflow", "config.json"), "r",
+                  encoding="utf-8") as f:
+            raw = json.load(f)
+    except (OSError, ValueError):
+        raw = None
+    if isinstance(raw, dict):
+        for key, field in (("code", "code_roots"), ("test", "test_roots")):
+            value = raw.get(field)
+            if isinstance(value, list):
+                roots = [v for v in value if isinstance(v, str) and v.strip()]
+                if roots:
+                    config[key] = roots
+        for key, field in (("qa", "qa_test_root"), ("docs", "docs_root")):
+            value = raw.get(field)
+            if isinstance(value, str) and value.strip():
+                config[key] = value
+    return {"code": [fold(r) for r in config["code"]],
+            "test": [fold(r) for r in config["test"]],
+            "qa": fold(config["qa"]), "docs": fold(config["docs"])}
+
+
+def under(ck, root):
+    return bool(root) and (ck == root or ck.startswith(root + "/"))
+
+
+def classify(ck, config):
+    """'code', 'test', 'qa_test' or None - the longest matching prefix wins.
+
+    Longest-prefix is what makes nested layouts work: with src/main/java as
+    code and src/test/java as tests, a path is classified by the deeper match
+    rather than by whichever root happened to be checked first.
+    """
+    if under(ck, config["qa"]):
+        return "qa_test"
+    best, kind = "", None
+    for root in config["test"]:
+        if under(ck, root) and len(root) > len(best):
+            best, kind = root, "test"
+    for root in config["code"]:
+        if under(ck, root) and len(root) > len(best):
+            best, kind = root, "code"
+    return kind
+
+
+def spec_digest(cwd, config):
+    rel = config["docs"] + "/02-spec.md"
+    try:
+        with open(os.path.join(cwd, *rel.split("/")), "rb") as f:
             return hashlib.sha256(f.read()).hexdigest()
     except OSError:
         return None
@@ -171,18 +245,22 @@ def to_rel(file_path, cwd):
     return rel, os.path.normcase(rel).replace("\\", "/")
 
 
-def evaluate(ck, rel, tool, state, cwd):
+def evaluate(ck, rel, tool, state, cwd, config):
     """The rules. Returns (decision, reason, audit_event, audit_detail).
 
     Single implementation, used by both the file tools and the Bash targets:
-    two copies of a rule set is two rule sets.
+    two copies of a rule set is two rule sets. Which paths are code, tests or
+    QA's own tests comes from the project's config, not from this file.
     """
-    in_src = ck.startswith("src/") or ck == "src"
-    in_tests = ck.startswith("tests/")
-    in_qa_tests = ck.startswith("tests/qa/")
-    is_spec = ck == SPEC_DOC
-    is_tasks = ck == TASKS_DOC
-    governed = in_src or in_tests or is_spec or is_tasks
+    kind = classify(ck, config)
+    in_code = kind == "code"
+    in_tests = kind in ("test", "qa_test")
+    in_qa_tests = kind == "qa_test"
+    spec_doc = config["docs"] + "/02-spec.md"
+    tasks_doc = config["docs"] + "/03-tasks.md"
+    is_spec = ck == spec_doc
+    is_tasks = ck == tasks_doc
+    governed = in_code or in_tests or is_spec or is_tasks
 
     # Rule 0 - the state file has exactly one writer: cf_state.py.
     if ck.startswith(".crunchflow/") or ck == ".crunchflow":
@@ -219,49 +297,51 @@ def evaluate(ck, rel, tool, state, cwd):
                 "BLOCKED", "%s %s frozen during %s" % (tool, rel, stage))
 
     # Rule 3 - the human gate is real.
-    if in_src and not approved:
+    if in_code and not approved:
         return (DENY,
-                "No approved spec. Run /crunch to produce docs/02-spec.md, have a "
-                "human review it, then /crunch-approve. Until then src/ is read-only.",
+                "No approved spec. Run /crunch to produce %s, have a human review "
+                "it, then /crunch-approve. Until then the code roots (%s) are "
+                "read-only." % (spec_doc, ", ".join(config["code"]) or "none"),
                 "BLOCKED", "%s %s - no approved spec" % (tool, rel))
 
     # Rule 3b - the approval is bound to the spec's bytes, not to a boolean.
-    if (in_src or in_tests) and approved and state.get("spec_sha256"):
-        current = spec_digest(cwd)
+    if (in_code or in_tests) and approved and state.get("spec_sha256"):
+        current = spec_digest(cwd, config)
         if current != state.get("spec_sha256"):
             return (DENY,
                     "%s changed after it was approved (%s). Every code write is "
                     "blocked until the approved bytes are restored or a human "
                     "re-approves. Run: cf_state.py verify-spec"
-                    % (SPEC_DOC, "file is missing" if current is None else "sha256 mismatch"),
+                    % (spec_doc, "file is missing" if current is None else "sha256 mismatch"),
                     "BLOCKED", "%s %s - approved spec no longer matches" % (tool, rel))
 
     # Rule 6 - QA is an examiner, not a repairman.
     if stage == "qa":
-        if in_src:
+        if in_code:
             return (DENY,
-                    "QA cannot write src/. An examiner who can fix the exam is not an "
-                    "examiner. Report the failure in docs/04-qa-report.md instead.",
+                    "QA cannot write code. An examiner who can fix the exam is not an "
+                    "examiner. Report the failure in %s/04-qa-report.md instead."
+                    % config["docs"],
                     "BLOCKED", "%s %s - QA may not edit code" % (tool, rel))
         if in_tests and not in_qa_tests:
             return (DENY,
-                    "QA writes its OWN tests under tests/qa/ only - never the "
-                    "developer's tests.",
-                    "BLOCKED", "%s %s - QA tests live in tests/qa/" % (tool, rel))
+                    "QA writes its OWN tests under %s/ only - never the developer's "
+                    "tests." % config["qa"],
+                    "BLOCKED", "%s %s - QA tests live in %s/" % (tool, rel, config["qa"]))
         if in_qa_tests:
             return (ALLOW, "", "ALLOWED", "%s %s (qa)" % (tool, rel))
         return (ALLOW, "", None, None)
 
-    # Rule 4 - src/ is only ever written during the developer stage.
-    if in_src and stage != "developer":
+    # Rule 4 - code is only ever written during the developer stage.
+    if in_code and stage != "developer":
         return (DENY,
-                "src/ is only written during the developer stage (current stage: %s)."
+                "code is only written during the developer stage (current stage: %s)."
                 % stage,
                 "BLOCKED",
                 "%s %s - src writes only in developer stage (now: %s)" % (tool, rel, stage))
 
     # Rule 5 - the scope guard: only the current task's files.
-    if stage == "developer" and (in_src or in_tests):
+    if stage == "developer" and (in_code or in_tests):
         task = state.get("current_task") or {}
         raw_allowed = [a.replace("\\", "/").lstrip("./")
                        for a in (task.get("allowed_files") or [])]
@@ -416,6 +496,7 @@ def main():
     cwd = data.get("cwd") or os.getcwd()
     _PAYLOAD_CWD = cwd
     state = load_state(cwd)
+    config = load_config(cwd)
     if state and state.get("pipeline_active"):
         record_transcript(cwd, data)
 
@@ -427,7 +508,8 @@ def main():
                 continue
             rel, ck = resolved
             actor = "hook(bash:%s)" % construct
-            decision, reason, event, detail = evaluate(ck, rel, "Bash", state, cwd)
+            decision, reason, event, detail = evaluate(ck, rel, "Bash", state, cwd,
+                                                      config)
             if decision == DENY:
                 append_audit(cwd, event or "BLOCKED",
                              detail or ("Bash %s %s" % (construct, rel)), actor)
@@ -443,7 +525,7 @@ def main():
         allow()
     rel, ck = resolved
 
-    decision, reason, event, detail = evaluate(ck, rel, tool, state, cwd)
+    decision, reason, event, detail = evaluate(ck, rel, tool, state, cwd, config)
     if event:
         append_audit(cwd, event, detail)
     if decision == DENY:

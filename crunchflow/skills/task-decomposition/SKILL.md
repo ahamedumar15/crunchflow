@@ -17,6 +17,7 @@ A task here is not a to-do item: its **allowed-files list becomes law**. The sco
 ## Rules of the allowed-files list
 
 - **Exact relative paths only** — `src/routes/expenses.py`, never `src/**` or a directory. The hook does literal path matching.
+- **Under the project's configured roots.** `cf_state.py config` prints them. The gate decides what counts as code or tests by prefix-matching those roots, so a path outside them is ungoverned, and a path inside the wrong one is classified wrong. `src/` + `tests/` is only the default.
 - **Always include a test file.** TDD starts with a failing test; a task with no test file in scope is unimplementable under the gate.
 - **Shared files are fine** (e.g. `src/app.py` in several tasks) — tasks run sequentially, so there is no conflict; but keep the *reason* each task touches it obvious from its description.
 - **Too tight beats too loose.** The developer has a logged `request-file` escape hatch for a genuinely missing file; an over-wide list has no escape hatch back.

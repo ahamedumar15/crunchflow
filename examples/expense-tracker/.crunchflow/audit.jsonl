@@ -1,49 +1,49 @@
-{"ts": "2026-09-10T19:48:50", "actor": "orchestrator", "event": "PIPELINE_STARTED", "detail": "full mode: expense tracker API"}
-{"ts": "2026-09-10T19:48:50", "actor": "orchestrator", "event": "STAGE", "detail": "idle -> analyst"}
-{"ts": "2026-09-10T19:48:50", "actor": "human", "event": "REQUIREMENTS", "detail": "freelancer; must-haves: record, list+filter, totals; no auth; Python stdlib"}
-{"ts": "2026-09-10T19:48:50", "actor": "orchestrator", "event": "STAGE", "detail": "analyst -> architects"}
-{"ts": "2026-09-10T19:48:50", "actor": "architect", "event": "DESIGNS_SAVED", "detail": "docs/design-speed.md, docs/design-simplicity.md, docs/design-scalability.md"}
-{"ts": "2026-09-10T19:48:50", "actor": "orchestrator", "event": "STAGE", "detail": "architects -> judge"}
-{"ts": "2026-09-10T19:48:50", "actor": "judge", "event": "SPEC_SCORE", "detail": "9"}
-{"ts": "2026-09-10T19:48:50", "actor": "orchestrator", "event": "STAGE", "detail": "judge -> awaiting_approval"}
-{"ts": "2026-09-10T19:48:50", "actor": "hook", "event": "BLOCKED", "detail": "Write src/app.py - no approved spec"}
-{"ts": "2026-09-10T19:48:50", "actor": "hook(bash:redirect)", "event": "BLOCKED", "detail": "Bash src/app.py - no approved spec"}
-{"ts": "2026-09-10T19:48:51", "actor": "human", "event": "SPEC_APPROVED", "detail": "docs/02-spec.md sha256=13d3e5f391715e084a3356822019a77701669fbc726566638bdbf46f4a5b2c89"}
-{"ts": "2026-09-10T19:48:51", "actor": "human", "event": "APPROVED_COMMANDS", "detail": "boot=python src/app.py; test=python -m unittest discover -s tests"}
-{"ts": "2026-09-10T19:48:51", "actor": "human", "event": "STAGE", "detail": "awaiting_approval -> planner"}
-{"ts": "2026-09-10T19:48:51", "actor": "hook", "event": "BLOCKED", "detail": "Write docs/02-spec.md frozen (approved=True, stage=planner)"}
-{"ts": "2026-09-10T19:48:51", "actor": "orchestrator", "event": "STAGE", "detail": "planner -> developer"}
-{"ts": "2026-09-10T19:48:51", "actor": "orchestrator", "event": "TASK_STARTED", "detail": "T1: Walking skeleton - server boots, database initialises | files: ['src/app.py', 'src/store.py', 'tests/test_app.py']"}
-{"ts": "2026-09-10T19:48:51", "actor": "hook", "event": "ALLOWED", "detail": "Write src/app.py (task T1)"}
-{"ts": "2026-09-10T19:48:51", "actor": "developer", "event": "TASK_DONE", "detail": "T1"}
-{"ts": "2026-09-10T19:48:51", "actor": "orchestrator", "event": "STAGE", "detail": "developer -> developer"}
-{"ts": "2026-09-10T19:48:51", "actor": "orchestrator", "event": "TASK_STARTED", "detail": "T2: Record an expense | files: ['src/app.py', 'src/store.py', 'tests/test_app.py']"}
-{"ts": "2026-09-10T19:48:51", "actor": "hook", "event": "ALLOWED", "detail": "Write src/app.py (task T2)"}
-{"ts": "2026-09-10T19:48:51", "actor": "developer", "event": "TASK_DONE", "detail": "T2"}
-{"ts": "2026-09-10T19:48:51", "actor": "orchestrator", "event": "STAGE", "detail": "developer -> developer"}
-{"ts": "2026-09-10T19:48:51", "actor": "orchestrator", "event": "TASK_STARTED", "detail": "T3: List and filter expenses | files: ['src/app.py', 'src/store.py', 'tests/test_expenses_query.py']"}
-{"ts": "2026-09-10T19:48:51", "actor": "hook", "event": "ALLOWED", "detail": "Write src/app.py (task T3)"}
-{"ts": "2026-09-10T19:48:51", "actor": "hook", "event": "BLOCKED", "detail": "Write src/secrets.py - outside task T3 scope ['src/app.py', 'src/store.py', 'tests/test_expenses_query.py']"}
-{"ts": "2026-09-10T19:48:52", "actor": "developer", "event": "REQUEST_FILE", "detail": "src/dates.py added to T3 allowed_files (grant 1/3) - reason: inclusive date-bound parsing is shared by list and totals"}
-{"ts": "2026-09-10T19:48:52", "actor": "hook", "event": "ALLOWED", "detail": "Write src/dates.py (task T3)"}
-{"ts": "2026-09-10T19:48:52", "actor": "developer", "event": "TASK_DONE", "detail": "T3"}
-{"ts": "2026-09-10T19:48:52", "actor": "orchestrator", "event": "STAGE", "detail": "developer -> developer"}
-{"ts": "2026-09-10T19:48:52", "actor": "orchestrator", "event": "TASK_STARTED", "detail": "T4: Totals per category | files: ['src/app.py', 'src/store.py', 'tests/test_totals.py']"}
-{"ts": "2026-09-10T19:48:52", "actor": "hook", "event": "ALLOWED", "detail": "Write src/app.py (task T4)"}
-{"ts": "2026-09-10T19:48:52", "actor": "developer", "event": "TASK_DONE", "detail": "T4"}
-{"ts": "2026-09-10T19:48:52", "actor": "orchestrator", "event": "STAGE", "detail": "developer -> qa"}
-{"ts": "2026-09-10T19:48:52", "actor": "hook", "event": "ALLOWED", "detail": "Write tests/qa/test_ac_queries.py (qa)"}
-{"ts": "2026-09-10T19:48:52", "actor": "hook", "event": "BLOCKED", "detail": "Write src/store.py - QA may not edit code"}
-{"ts": "2026-09-10T19:48:52", "actor": "hook", "event": "BLOCKED", "detail": "Write tests/test_app.py - QA tests live in tests/qa/"}
-{"ts": "2026-09-10T19:48:52", "actor": "hook(bash:sed -i)", "event": "BLOCKED", "detail": "Bash src/store.py - QA may not edit code"}
-{"ts": "2026-09-10T19:48:52", "actor": "hook(bash:python -c)", "event": "BLOCKED", "detail": "Bash src/store.py - QA may not edit code"}
-{"ts": "2026-09-10T19:48:52", "actor": "qa", "event": "QA_LOOP", "detail": "heal loop 1/3"}
-{"ts": "2026-09-10T19:48:52", "actor": "orchestrator", "event": "STAGE", "detail": "qa -> developer"}
-{"ts": "2026-09-10T19:48:53", "actor": "orchestrator", "event": "TASK_STARTED", "detail": "T3: List and filter expenses | files: ['src/app.py', 'src/store.py', 'tests/test_expenses_query.py']"}
-{"ts": "2026-09-10T19:48:53", "actor": "hook", "event": "ALLOWED", "detail": "Write src/store.py (task T3)"}
-{"ts": "2026-09-10T19:48:53", "actor": "developer", "event": "TASK_DONE", "detail": "T3"}
-{"ts": "2026-09-10T19:48:53", "actor": "orchestrator", "event": "STAGE", "detail": "developer -> qa"}
-{"ts": "2026-09-10T19:48:53", "actor": "qa", "event": "VERDICT", "detail": "PASS - 19 passed, mutation caught, smoke test green"}
-{"ts": "2026-09-10T19:48:53", "actor": "orchestrator", "event": "STAGE", "detail": "qa -> release"}
-{"ts": "2026-09-10T19:48:53", "actor": "harness", "event": "USAGE", "detail": "2 model(s), 131760 billed tokens (measured from transcript)"}
-{"ts": "2026-09-10T19:48:53", "actor": "orchestrator", "event": "PIPELINE_ENDED", "detail": "done"}
+{"ts": "2026-09-10T20:15:17", "actor": "orchestrator", "event": "PIPELINE_STARTED", "detail": "full mode: expense tracker API"}
+{"ts": "2026-09-10T20:15:17", "actor": "orchestrator", "event": "STAGE", "detail": "idle -> analyst"}
+{"ts": "2026-09-10T20:15:17", "actor": "human", "event": "REQUIREMENTS", "detail": "freelancer; must-haves: record, list+filter, totals; no auth; Python stdlib"}
+{"ts": "2026-09-10T20:15:17", "actor": "orchestrator", "event": "STAGE", "detail": "analyst -> architects"}
+{"ts": "2026-09-10T20:15:18", "actor": "architect", "event": "DESIGNS_SAVED", "detail": "docs/design-speed.md, docs/design-simplicity.md, docs/design-scalability.md"}
+{"ts": "2026-09-10T20:15:18", "actor": "orchestrator", "event": "STAGE", "detail": "architects -> judge"}
+{"ts": "2026-09-10T20:15:18", "actor": "judge", "event": "SPEC_SCORE", "detail": "9"}
+{"ts": "2026-09-10T20:15:18", "actor": "orchestrator", "event": "STAGE", "detail": "judge -> awaiting_approval"}
+{"ts": "2026-09-10T20:15:18", "actor": "hook", "event": "BLOCKED", "detail": "Write src/app.py - no approved spec"}
+{"ts": "2026-09-10T20:15:18", "actor": "hook(bash:redirect)", "event": "BLOCKED", "detail": "Bash src/app.py - no approved spec"}
+{"ts": "2026-09-10T20:15:18", "actor": "human", "event": "SPEC_APPROVED", "detail": "docs/02-spec.md sha256=13d3e5f391715e084a3356822019a77701669fbc726566638bdbf46f4a5b2c89"}
+{"ts": "2026-09-10T20:15:18", "actor": "human", "event": "APPROVED_COMMANDS", "detail": "boot=python src/app.py; test=python -m unittest discover -s tests"}
+{"ts": "2026-09-10T20:15:18", "actor": "human", "event": "STAGE", "detail": "awaiting_approval -> planner"}
+{"ts": "2026-09-10T20:15:18", "actor": "hook", "event": "BLOCKED", "detail": "Write docs/02-spec.md frozen (approved=True, stage=planner)"}
+{"ts": "2026-09-10T20:15:18", "actor": "orchestrator", "event": "STAGE", "detail": "planner -> developer"}
+{"ts": "2026-09-10T20:15:18", "actor": "orchestrator", "event": "TASK_STARTED", "detail": "T1: Walking skeleton - server boots, database initialises | files: ['src/app.py', 'src/store.py', 'tests/test_app.py']"}
+{"ts": "2026-09-10T20:15:18", "actor": "hook", "event": "ALLOWED", "detail": "Write src/app.py (task T1)"}
+{"ts": "2026-09-10T20:15:18", "actor": "developer", "event": "TASK_DONE", "detail": "T1"}
+{"ts": "2026-09-10T20:15:19", "actor": "orchestrator", "event": "STAGE", "detail": "developer -> developer"}
+{"ts": "2026-09-10T20:15:19", "actor": "orchestrator", "event": "TASK_STARTED", "detail": "T2: Record an expense | files: ['src/app.py', 'src/store.py', 'tests/test_app.py']"}
+{"ts": "2026-09-10T20:15:19", "actor": "hook", "event": "ALLOWED", "detail": "Write src/app.py (task T2)"}
+{"ts": "2026-09-10T20:15:19", "actor": "developer", "event": "TASK_DONE", "detail": "T2"}
+{"ts": "2026-09-10T20:15:19", "actor": "orchestrator", "event": "STAGE", "detail": "developer -> developer"}
+{"ts": "2026-09-10T20:15:19", "actor": "orchestrator", "event": "TASK_STARTED", "detail": "T3: List and filter expenses | files: ['src/app.py', 'src/store.py', 'tests/test_expenses_query.py']"}
+{"ts": "2026-09-10T20:15:19", "actor": "hook", "event": "ALLOWED", "detail": "Write src/app.py (task T3)"}
+{"ts": "2026-09-10T20:15:19", "actor": "hook", "event": "BLOCKED", "detail": "Write src/secrets.py - outside task T3 scope ['src/app.py', 'src/store.py', 'tests/test_expenses_query.py']"}
+{"ts": "2026-09-10T20:15:19", "actor": "developer", "event": "REQUEST_FILE", "detail": "src/dates.py added to T3 allowed_files (grant 1/3) - reason: inclusive date-bound parsing is shared by list and totals"}
+{"ts": "2026-09-10T20:15:19", "actor": "hook", "event": "ALLOWED", "detail": "Write src/dates.py (task T3)"}
+{"ts": "2026-09-10T20:15:19", "actor": "developer", "event": "TASK_DONE", "detail": "T3"}
+{"ts": "2026-09-10T20:15:19", "actor": "orchestrator", "event": "STAGE", "detail": "developer -> developer"}
+{"ts": "2026-09-10T20:15:19", "actor": "orchestrator", "event": "TASK_STARTED", "detail": "T4: Totals per category | files: ['src/app.py', 'src/store.py', 'tests/test_totals.py']"}
+{"ts": "2026-09-10T20:15:19", "actor": "hook", "event": "ALLOWED", "detail": "Write src/app.py (task T4)"}
+{"ts": "2026-09-10T20:15:20", "actor": "developer", "event": "TASK_DONE", "detail": "T4"}
+{"ts": "2026-09-10T20:15:20", "actor": "orchestrator", "event": "STAGE", "detail": "developer -> qa"}
+{"ts": "2026-09-10T20:15:20", "actor": "hook", "event": "ALLOWED", "detail": "Write tests/qa/test_ac_queries.py (qa)"}
+{"ts": "2026-09-10T20:15:20", "actor": "hook", "event": "BLOCKED", "detail": "Write src/store.py - QA may not edit code"}
+{"ts": "2026-09-10T20:15:20", "actor": "hook", "event": "BLOCKED", "detail": "Write tests/test_app.py - QA tests live in tests/qa/"}
+{"ts": "2026-09-10T20:15:20", "actor": "hook(bash:sed -i)", "event": "BLOCKED", "detail": "Bash src/store.py - QA may not edit code"}
+{"ts": "2026-09-10T20:15:20", "actor": "hook(bash:python -c)", "event": "BLOCKED", "detail": "Bash src/store.py - QA may not edit code"}
+{"ts": "2026-09-10T20:15:20", "actor": "qa", "event": "QA_LOOP", "detail": "heal loop 1/3"}
+{"ts": "2026-09-10T20:15:20", "actor": "orchestrator", "event": "STAGE", "detail": "qa -> developer"}
+{"ts": "2026-09-10T20:15:20", "actor": "orchestrator", "event": "TASK_STARTED", "detail": "T3: List and filter expenses | files: ['src/app.py', 'src/store.py', 'tests/test_expenses_query.py']"}
+{"ts": "2026-09-10T20:15:20", "actor": "hook", "event": "ALLOWED", "detail": "Write src/store.py (task T3)"}
+{"ts": "2026-09-10T20:15:20", "actor": "developer", "event": "TASK_DONE", "detail": "T3"}
+{"ts": "2026-09-10T20:15:20", "actor": "orchestrator", "event": "STAGE", "detail": "developer -> qa"}
+{"ts": "2026-09-10T20:15:20", "actor": "qa", "event": "VERDICT", "detail": "PASS - 19 passed, mutation caught, smoke test green"}
+{"ts": "2026-09-10T20:15:21", "actor": "orchestrator", "event": "STAGE", "detail": "qa -> release"}
+{"ts": "2026-09-10T20:15:21", "actor": "harness", "event": "USAGE", "detail": "2 model(s), 131760 billed tokens (measured from transcript)"}
+{"ts": "2026-09-10T20:15:21", "actor": "orchestrator", "event": "PIPELINE_ENDED", "detail": "done"}

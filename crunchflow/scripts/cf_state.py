@@ -25,6 +25,8 @@ itself is append-only (.crunchflow/audit.jsonl) and is never truncated.
 Usage:
   python cf_state.py init --idea "expense tracker" [--quick]
   python cf_state.py show [--key stage]
+  python cf_state.py config [--preset node|java|go|python] [--detect]
+                            [--code-roots a,b] [--test-roots c] ...
   python cf_state.py set-stage <stage> [--force]
   python cf_state.py spec-score <n>
   python cf_state.py approve                      # HUMAN gate - hash-binds the spec
@@ -72,15 +74,18 @@ TRANSITIONS = {
 }
 
 # A stage may not start until the previous stage's artifact exists on disk.
-PRECONDITIONS = {
-    "architects": ("docs/01-brief.md", "the Analyst's brief"),
-    "judge": ("docs/design-*.md", "at least one Architect design"),
-    "awaiting_approval": ("docs/02-spec.md", "the merged spec"),
-    "developer": ("docs/03-tasks.md", "the Planner's task list"),
-    "release": ("docs/04-qa-report.md", "the QA report"),
+# The paths follow the project's configured docs_root.
+PRECONDITION_ARTIFACTS = {
+    "architects": ("brief", "the Analyst's brief"),
+    "judge": ("designs", "at least one Architect design"),
+    "awaiting_approval": ("spec", "the merged spec"),
+    "developer": ("tasks", "the Planner's task list"),
+    "release": ("qa_report", "the QA report"),
 }
 
-SPEC_DOC = "docs/02-spec.md"
+
+def spec_doc():
+    return common.doc_paths(common.load_config())["spec"]
 UNRUNNABLE_SPEC = """cf_state: cannot approve - no runnable command found in the
 '## How to run' section of %s.
 
@@ -195,10 +200,11 @@ def require_state():
 
 def check_precondition(stage):
     """None if the stage may start, else the reason it may not."""
-    rule = PRECONDITIONS.get(stage)
+    rule = PRECONDITION_ARTIFACTS.get(stage)
     if not rule:
         return None
-    pattern, description = rule
+    key, description = rule
+    pattern = common.doc_paths(common.load_config())[key]
     if glob.glob(os.path.join(os.getcwd(), *pattern.split("/"))):
         return None
     return ("stage '%s' needs %s first - %s does not exist. The pipeline builds on "
@@ -225,6 +231,138 @@ def normalize_rel(raw):
     return normalized
 
 
+def validate_config(config):
+    """Problems that would make the gate govern the wrong thing, or nothing."""
+    problems = []
+    code = list(config.get("code_roots") or [])
+    tests = list(config.get("test_roots") or [])
+    qa = config.get("qa_test_root")
+    docs = config.get("docs_root")
+    if not code:
+        problems.append("code_roots is empty - the gate would govern no code at all")
+    for root in code + tests + [qa, docs]:
+        if root and common.normalize_root(root) != root:
+            problems.append("'%s' is not a clean project-relative prefix" % root)
+        if root and root.split("/")[0] == ".crunchflow":
+            problems.append("'%s' is inside .crunchflow, which is never code" % root)
+    overlap = sorted(set(code) & set(tests))
+    if overlap:
+        problems.append("%s listed as both code and tests - a path must be one or the "
+                        "other" % ", ".join(overlap))
+    if qa and qa in code + tests:
+        problems.append("qa_test_root '%s' is also a code/test root, which would let QA "
+                        "write the developer's tests" % qa)
+    for root in code + tests:
+        if docs and (docs == root or docs.startswith(root + "/")):
+            problems.append("docs_root '%s' sits inside '%s', so the pipeline could not "
+                            "write its own documents" % (docs, root))
+        if docs and root.startswith(docs + "/"):
+            problems.append("'%s' sits inside docs_root '%s'" % (root, docs))
+    return problems
+
+
+def detect_layout():
+    """(preset name, marker file) guessed from what is in the project, or None."""
+    for name, markers in common.DETECT_MARKERS:
+        for marker in markers:
+            if os.path.exists(os.path.join(os.getcwd(), marker)):
+                return name, marker
+    return None, None
+
+
+def show_config(config, source):
+    print("governed layout (%s):" % source)
+    print("  code roots    %s" % ", ".join(config["code_roots"]))
+    print("  test roots    %s" % ", ".join(config["test_roots"]))
+    print("  QA tests      %s" % config["qa_test_root"])
+    print("  docs root     %s" % config["docs_root"])
+    paths = common.doc_paths(config)
+    print("  artefacts     %s" % ", ".join(paths[k] for k in ("brief", "spec", "tasks")))
+
+
+def cmd_config(args):
+    """Show or set which paths the gate governs.
+
+    Lives in .crunchflow/config.json, so rule 0 stops any agent editing it:
+    a model that could widen its own scope would not be governed at all. It
+    also cannot change mid-run - the layout a build started under is the
+    layout it finishes under.
+    """
+    setting = any([args.preset, args.detect, args.code_roots, args.test_roots,
+                   args.qa_test_root, args.docs_root])
+    if not setting:
+        if os.path.exists(common.config_path()):
+            source = common.config_path()
+        else:
+            source = "defaults - no .crunchflow/config.json"
+        show_config(common.load_config(), source)
+        if not os.path.exists(common.config_path()):
+            name, marker = detect_layout()
+            if name and name != "python":
+                print("")
+                print("This looks like a %s project (%s). Consider:" % (name, marker))
+                print("  cf_state.py config --preset %s" % name)
+        return
+
+    state = load()
+    if state and state.get("pipeline_active") and not args.force:
+        sys.exit("cf_state: a pipeline is active (stage: %s). Changing the governed "
+                 "layout mid-run would move the boundary the build is being held to. "
+                 "Finish or reset the run first (--force overrides; it is audited)."
+                 % state.get("stage"))
+
+    config = dict(common.DEFAULT_CONFIG)
+    if args.detect:
+        name, marker = detect_layout()
+        if not name:
+            sys.exit("cf_state: could not detect a layout - no go.mod, pom.xml, "
+                     "package.json or pyproject.toml here. Set the roots explicitly "
+                     "with --code-roots / --test-roots.")
+        print("detected %s (%s)" % (name, marker))
+        config.update(common.PRESETS[name])
+    if args.preset:
+        config.update(common.PRESETS[args.preset])
+    if args.code_roots:
+        config["code_roots"] = split_roots(args.code_roots, "--code-roots")
+    if args.test_roots:
+        config["test_roots"] = split_roots(args.test_roots, "--test-roots")
+    if args.qa_test_root:
+        config["qa_test_root"] = split_roots(args.qa_test_root, "--qa-test-root")[0]
+    if args.docs_root:
+        config["docs_root"] = split_roots(args.docs_root, "--docs-root")[0]
+
+    problems = validate_config(config)
+    if problems:
+        report = ["cf_state: this layout would not govern correctly:"]
+        report += ["  - " + problem for problem in problems]
+        sys.exit(os.linesep.join(report))
+
+    os.makedirs(state_dir(), exist_ok=True)
+    with open(common.config_path(), "w", encoding="utf-8") as f:
+        json.dump(config, f, indent=2)
+    if state:
+        audit(state, "human", "CONFIG_SET",
+              "code=%s tests=%s qa=%s docs=%s"
+              % (config["code_roots"], config["test_roots"],
+                 config["qa_test_root"], config["docs_root"]))
+        save(state)
+    show_config(config, "written to %s" % common.config_path())
+
+
+def split_roots(raw, flag):
+    roots = []
+    for piece in str(raw).split(","):
+        root = common.normalize_root(piece)
+        if piece.strip() and not root:
+            sys.exit("cf_state: %s got '%s', which is not a project-relative path "
+                     "inside this repo." % (flag, piece.strip()))
+        if root:
+            roots.append(root)
+    if not roots:
+        sys.exit("cf_state: %s is empty." % flag)
+    return roots
+
+
 def cmd_init(args):
     existing = load()
     if existing and existing.get("pipeline_active"):
@@ -245,6 +383,7 @@ def cmd_init(args):
         "tasks": [],
         "qa_loops": 0,
         "started": now(),
+        "config": common.load_config(),
         "usage": {},
         "audit": [],
     }
@@ -301,36 +440,37 @@ def cmd_approve(_args):
             "cf_state: nothing to approve - stage is '%s', not 'awaiting_approval'."
             % state.get("stage")
         )
-    spec_file = os.path.join(os.getcwd(), *SPEC_DOC.split("/"))
+    spec = spec_doc()
+    spec_file = os.path.join(os.getcwd(), *spec.split("/"))
     try:
         with open(spec_file, "r", encoding="utf-8", errors="replace") as f:
             lines = [ln for ln in f.read().splitlines() if ln.strip()]
     except OSError:
         sys.exit("cf_state: cannot approve - %s does not exist. There is nothing to "
-                 "approve until the Judge has written a spec." % SPEC_DOC)
+                 "approve until the Judge has written a spec." % spec)
     if len(lines) < MIN_SPEC_LINES:
         sys.exit(
             "cf_state: cannot approve - %s has only %d non-blank lines (minimum %d). "
             "An empty spec waved through by a human is worse than no gate at all."
-            % (SPEC_DOC, len(lines), MIN_SPEC_LINES)
+            % (spec, len(lines), MIN_SPEC_LINES)
         )
-    commands = common.extract_run_commands()
+    commands = common.extract_run_commands(rel=spec)
     if not commands:
-        sys.exit(UNRUNNABLE_SPEC % SPEC_DOC)
-    digest = common.spec_sha256()
+        sys.exit(UNRUNNABLE_SPEC % spec)
+    digest = common.spec_sha256(rel=spec)
     state["spec_approved"] = True
     state["spec_sha256"] = digest
     state["spec_approved_at"] = now()
     state["approved_commands"] = commands
     state["stage"] = "planner"
-    audit(state, "human", "SPEC_APPROVED", "%s sha256=%s" % (SPEC_DOC, digest))
+    audit(state, "human", "SPEC_APPROVED", "%s sha256=%s" % (spec, digest))
     audit(state, "human", "APPROVED_COMMANDS",
           "; ".join("%s=%s" % (k, v) for k, v in sorted(commands.items())))
     audit(state, "human", "STAGE", "awaiting_approval -> planner")
     save(state)
     print("spec approved by human (sha256 %s...). Stage -> planner." % digest[:12])
-    print("The gate now denies src/ and tests/ writes if %s changes by a single byte."
-          % SPEC_DOC)
+    print("The gate now denies code and test writes if %s changes by a single byte."
+          % spec)
     print("")
     print("Authorised to execute (recorded in state; QA uses these, not the file):")
     for kind in ("boot", "test"):
@@ -346,17 +486,18 @@ def cmd_verify_spec(_args):
     if not state or not state.get("spec_approved"):
         print("no approved spec - nothing to verify.")
         return
+    spec = spec_doc()
     approved = state.get("spec_sha256")
-    current = common.spec_sha256()
+    current = common.spec_sha256(rel=spec)
     if current is None:
         sys.exit("cf_state: %s is MISSING but was approved (sha256 %s). The gate is "
-                 "blocking code writes." % (SPEC_DOC, approved))
+                 "blocking code writes." % (spec, approved))
     if current != approved:
         sys.exit("cf_state: %s NO LONGER MATCHES the approved spec.\n  approved: %s\n"
                  "  on disk:  %s\nThe gate is blocking code writes until the approved "
                  "bytes are restored, or a human re-approves."
-                 % (SPEC_DOC, approved, current))
-    print("spec matches approval (sha256 %s...)." % current[:12])
+                 % (spec, approved, current))
+    print("%s matches approval (sha256 %s...)." % (spec, current[:12]))
 
 
 def cmd_commands(args):
@@ -603,6 +744,18 @@ def main():
     s = sub.add_parser("show")
     s.add_argument("--key")
     s.set_defaults(fn=cmd_show)
+
+    s = sub.add_parser("config", help="show or set which paths the gate governs")
+    s.add_argument("--preset", choices=sorted(common.PRESETS))
+    s.add_argument("--detect", action="store_true",
+                   help="guess the layout from go.mod / pom.xml / package.json / pyproject.toml")
+    s.add_argument("--code-roots", help="comma-separated prefixes the scope guard governs")
+    s.add_argument("--test-roots", help="comma-separated prefixes holding tests")
+    s.add_argument("--qa-test-root", help="where QA writes its own tests")
+    s.add_argument("--docs-root", help="where the pipeline writes its documents")
+    s.add_argument("--force", action="store_true",
+                   help="change the layout mid-run (audited; moves the boundary a build is held to)")
+    s.set_defaults(fn=cmd_config)
 
     s = sub.add_parser("set-stage")
     s.add_argument("stage")

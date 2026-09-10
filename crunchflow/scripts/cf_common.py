@@ -254,3 +254,108 @@ def extract_run_commands(cwd=None, rel="docs/02-spec.md"):
         if len(fenced) > 1:
             found.setdefault("test", fenced[1])
     return found
+
+
+# --- what counts as code, tests and docs in THIS repo ---------------------
+# The gate used to hardcode src/ + tests/ + docs/, which meant it governed
+# exactly one project layout and silently governed nothing in every other.
+# The config lives in .crunchflow/ on purpose: rule 0 makes that directory
+# writable only through this script, so a model cannot widen its own scope.
+
+CONFIG_BASENAME = "config.json"
+DEFAULT_CONFIG = {
+    "version": 1,
+    "code_roots": ["src"],
+    "test_roots": ["tests"],
+    "qa_test_root": "tests/qa",
+    "docs_root": "docs",
+}
+
+# Prefix matching, never globs: a deny must always be explainable by reading
+# one string. A layout these do not cover is spelled out root by root.
+PRESETS = {
+    "python": {"code_roots": ["src"], "test_roots": ["tests"],
+               "qa_test_root": "tests/qa", "docs_root": "docs"},
+    "node": {"code_roots": ["src", "app", "lib", "components"],
+             "test_roots": ["tests", "__tests__"],
+             "qa_test_root": "tests/qa", "docs_root": "docs"},
+    "java": {"code_roots": ["src/main/java", "src/main/resources"],
+             "test_roots": ["src/test/java"],
+             "qa_test_root": "src/test/java/qa", "docs_root": "docs"},
+    "go": {"code_roots": ["cmd", "internal", "pkg"], "test_roots": ["test"],
+           "qa_test_root": "test/qa", "docs_root": "docs"},
+}
+
+# First marker found wins; order is most-specific-language first.
+DETECT_MARKERS = (
+    ("go", ("go.mod",)),
+    ("java", ("pom.xml", "build.gradle", "build.gradle.kts")),
+    ("node", ("package.json",)),
+    ("python", ("pyproject.toml", "setup.py", "setup.cfg", "requirements.txt")),
+)
+
+DOC_FILES = {
+    "brief": "01-brief.md",
+    "spec": "02-spec.md",
+    "tasks": "03-tasks.md",
+    "qa_report": "04-qa-report.md",
+    "designs": "design-*.md",
+}
+
+
+def config_path(cwd=None):
+    return os.path.join(state_dir(cwd), CONFIG_BASENAME)
+
+
+def normalize_root(raw):
+    """A clean project-relative POSIX prefix, or None if it is not usable."""
+    if not isinstance(raw, str):
+        return None
+    candidate = raw.replace("\\", "/").strip().strip("/")
+    if not candidate:
+        return None
+    normalized = os.path.normpath(candidate).replace("\\", "/").strip("/")
+    if not normalized or normalized == "." or normalized.startswith(".."):
+        return None
+    return normalized
+
+
+def load_config(cwd=None):
+    """The effective config: defaults, overlaid with .crunchflow/config.json.
+
+    Tolerant by design. A malformed config must not brick the pipeline, so
+    anything unreadable falls back to the defaults - which are the layout
+    CrunchFlow shipped with, so an old project keeps behaving exactly as before.
+    """
+    config = {k: (list(v) if isinstance(v, list) else v)
+              for k, v in DEFAULT_CONFIG.items()}
+    try:
+        with open(config_path(cwd), "r", encoding="utf-8") as f:
+            raw = json.load(f)
+    except (OSError, ValueError):
+        return config
+    if not isinstance(raw, dict):
+        return config
+    for field in ("code_roots", "test_roots"):
+        value = raw.get(field)
+        if isinstance(value, list):
+            roots = [r for r in (normalize_root(v) for v in value) if r]
+            if roots:
+                config[field] = roots
+    for field in ("qa_test_root", "docs_root"):
+        root = normalize_root(raw.get(field))
+        if root:
+            config[field] = root
+    return config
+
+
+def doc_paths(config=None):
+    """{brief, spec, tasks, qa_report, designs} as project-relative paths."""
+    config = config or DEFAULT_CONFIG
+    root = config.get("docs_root") or "docs"
+    return {key: "%s/%s" % (root, name) for key, name in DOC_FILES.items()}
+
+
+def governed_roots(config):
+    """Every prefix the gate will police, for display and validation."""
+    return list(config.get("code_roots") or []) + list(config.get("test_roots") or [])

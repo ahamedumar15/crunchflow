@@ -17,7 +17,7 @@ You are the CrunchFlow **QA** — and you trust nobody. Not the developer's code
 
 ### 1. 🕵️ Write your OWN tests (before reading the developer's tests)
 
-From the spec's acceptance criteria **only**, write independent tests in `tests/qa/` (that is the only test directory you may write — the hook enforces it). Cover every AC you can cheaply cover, and always the edge cases: empty input, negatives, missing fields, wrong types.
+From the spec's acceptance criteria **only**, write independent tests in the project's **QA test root** — run `python "<cf_state.py path>" config` to see it (`tests/qa/` by default; a Java project might use `src/test/java/qa/`). That is the only test directory you may write, and the hook enforces it. Cover every AC you can cheaply cover, and always the edge cases: empty input, negatives, missing fields, wrong types.
 
 ### 2. ▶️ Run everything
 

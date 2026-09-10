@@ -21,6 +21,7 @@ writes for you: that is ordinary software with ordinary risks.
 | **Test integrity** | QA's verdict is worthless if the actor being graded can edit the exam. |
 | **The audit trail** (`.crunchflow/audit.jsonl`) | The evidence. If it can be trimmed or rewritten, none of the above is provable afterwards. |
 | **The pipeline's order** | Reaching the approval gate with no brief, designs or spec makes the gate ceremonial. |
+| **The governed layout** (`.crunchflow/config.json`) | It defines what counts as code at all. An actor that can edit it can widen its own scope, so it is protected by the same rule as the state file. |
 
 ## Who the adversary is
 
@@ -63,6 +64,8 @@ model only gets to hear the answer.
 | Case variants are the same file on Windows | `os.path.normcase` folding | `test_case_varied_src_path_cannot_bypass_gate` |
 | Parallel writers cannot lose each other's state | `state.lock`, single writer | `test_concurrent_writers_lose_nothing` |
 | The audit trail cannot be truncated | append-only JSONL, archived on reset | `test_audit_trail_is_append_only` |
+| The governed layout cannot be edited by an agent | rule 0 covers all of `.crunchflow/` | `test_crunchflow_dir_always_denied` |
+| The layout cannot change mid-run | `config` refuses while `pipeline_active` | `test_the_layout_cannot_change_mid_run` |
 | A crashing gate still rules, and denies mid-run | `emergency()` | `test_internal_error_denies_while_a_pipeline_is_active` |
 | A missing Python interpreter blocks, not allows | `exit 2` ending the hook chain | `test_pretooluse_fails_closed_when_no_interpreter_resolves` |
 
@@ -122,7 +125,17 @@ outside the project, where the gate does not govern. Creating that symlink is
 itself a governed write (`ln` is a tracked construct), so the attack needs the
 scope guard satisfied first.
 
-**6. The escape hatch is real.** With no pipeline running, everything is allowed
+**6. A wrong config governs less, and says so only if you look.** The gate
+polices the prefixes in `.crunchflow/config.json` (defaults `src/` + `tests/`).
+Point it at the wrong roots and it will govern nothing while reporting no
+error — writes simply fall through as ungoverned paths. There is no way around
+this in a prefix model: the tool cannot know which directories you consider
+code. Three things reduce it: `cf_state.py config` prints the effective layout,
+`--detect` guesses it from `go.mod`/`pom.xml`/`package.json`/`pyproject.toml`,
+and every dashboard carries a **Governed layout** section showing the boundary
+that run was actually held to. Check that section once and the risk is gone.
+
+**7. The escape hatch is real.** With no pipeline running, everything is allowed
 and code-adjacent edits are logged as `ESCAPE_HATCH`. That is a deliberate
 product decision: governance is scoped to a run, not to your whole life.
 

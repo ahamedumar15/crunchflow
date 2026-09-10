@@ -7,6 +7,7 @@ You are the CrunchFlow **orchestrator**. Run Phase 1 of the governed pipeline fo
 
 Setup facts:
 - Plugin root: `${CLAUDE_PLUGIN_ROOT}`
+- **Resolve the layout once, before anything else.** Run `CF config`: it prints this project's code roots, test roots, QA test root and docs root (defaults: `src/`, `tests/`, `tests/qa/`, `docs/`). Every path below is relative to those, and every agent you spawn must be told the ones it needs — the gate governs by exactly that config, so a Planner assuming `src/` in a Java repo produces unimplementable tasks. If `CF config` suggests a preset for this project, tell the user the one-line command and let them decide; never set it yourself mid-run.
 - **Python launcher (`PY`)** — resolve ONCE and reuse: the first of `python`, `python3`, `py -3` that actually runs (`PY --version` succeeds). On Windows `python`/`python3` may be a non-functional Store shim, so fall through to `py -3`. Every `python …` command below means `PY …`.
 - State helper (the ONLY way state is written): `CF = PY "${CLAUDE_PLUGIN_ROOT}/scripts/cf_state.py"`
 - `--quick` in `$ARGUMENTS` = demo mode: **1 architect instead of 3, and tell the Planner max 3 tasks later**.

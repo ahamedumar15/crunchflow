@@ -9,6 +9,7 @@ Setup facts:
 - State helper: `CF = PY "${CLAUDE_PLUGIN_ROOT}/scripts/cf_state.py"`
 - Scripts to hand to agents: `${CLAUDE_PLUGIN_ROOT}/scripts/cf_state.py`, `${CLAUDE_PLUGIN_ROOT}/scripts/mutate.py`, `${CLAUDE_PLUGIN_ROOT}/scripts/dashboard.py`
 - Check `CF show --key mode` — in `quick` mode tell the Planner: max 3 tasks.
+- Run `CF config` once and pass the code/test/QA roots to the Planner, Developer and QA. The layout cannot be changed mid-run, so what it prints is what the build is held to.
 - **Do not report your own metrics.** Timings come from the audit trail and token counts from the session transcript, automatically.
 - `CF set-stage` validates transitions and artefact preconditions: `developer` needs `docs/03-tasks.md`, `release` needs `docs/04-qa-report.md`. An error means the previous stage did not deliver — fix that rather than forcing past it.
 
