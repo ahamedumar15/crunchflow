@@ -218,7 +218,6 @@ def render(state, entries):
     blocked = sum(1 for e in entries if e.get("event") == "BLOCKED")
     billed = sum(u.get("input", 0) + u.get("output", 0)
                  for u in (state.get("usage") or {}).values())
-    spec_hash = state.get("spec_sha256")
     done_tasks = sum(1 for t in state.get("tasks", []) if t.get("status") == "done")
     session = state.get("governed") or {}
     if session:

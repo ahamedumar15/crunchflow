@@ -1,7 +1,7 @@
 # CrunchFlow 📡
 
 [![CI](https://github.com/ahamedumar15/crunchflow/actions/workflows/ci.yml/badge.svg)](https://github.com/ahamedumar15/crunchflow/actions/workflows/ci.yml)
-[![tests](https://img.shields.io/badge/governance%20tests-120-brightgreen)](crunchflow/tests)
+[![tests](https://img.shields.io/badge/governance%20tests-124-brightgreen)](crunchflow/tests)
 [![python](https://img.shields.io/badge/python-3.9%20%E2%80%93%203.13-blue)](https://github.com/ahamedumar15/crunchflow/actions/workflows/ci.yml)
 [![license](https://img.shields.io/badge/license-MIT-black)](LICENSE)
 [![dependencies](https://img.shields.io/badge/dependencies-0-blueviolet)](crunchflow/scripts)
@@ -153,7 +153,7 @@ Prompts are suggestions; **hooks are physics**. `hooks/gate.py` runs before ever
 
 ## Test the governance layer
 
-The enforcement code is itself under test — **120 tests** covering every gate rule, the state machine's legal transitions and artefact preconditions, the spec-hash binding (tamper → denied → restore → allowed), Bash write-target governance (including QA's seven ways of trying to reach `src/`, eight ordinary commands that must *not* trip it, and every rule re-checked with the hook running from a different working directory), configurable code/test roots (the same rules driven against a Java layout, longest-prefix classification, a config that cannot move mid-run), governed sessions (scope enforcement through both the file tools and the shell, the pipeline machinery refused mid-session, an unrestricted session that denies nothing but records everything), the request-file budget, path-traversal refusal, the mutation round-trip and its crash window, transcript-derived usage, a parallel-writers regression, and gate-bypass hardening (UTF-8 BOM stdin, case-varied paths on case-insensitive filesystems):
+The enforcement code is itself under test — **124 tests** covering every gate rule, the state machine's legal transitions and artefact preconditions, the spec-hash binding (tamper → denied → restore → allowed), Bash write-target governance (including QA's seven ways of trying to reach `src/`, eight ordinary commands that must *not* trip it, and every rule re-checked with the hook running from a different working directory), configurable code/test roots (the same rules driven against a Java layout, longest-prefix classification, a config that cannot move mid-run), governed sessions (scope enforcement through both the file tools and the shell, the pipeline machinery refused mid-session, an unrestricted session that denies nothing but records everything), the request-file budget, path-traversal refusal, the mutation round-trip and its crash window, transcript-derived usage, a parallel-writers regression, gate-bypass hardening (UTF-8 BOM stdin, case-varied paths on case-insensitive filesystems), and the lint rules CI enforces, checked offline with nothing but the stdlib so a zero-dependency project can still catch them before pushing:
 
 ```
 cd crunchflow
