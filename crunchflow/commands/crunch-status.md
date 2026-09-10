@@ -14,7 +14,9 @@ Report the current CrunchFlow pipeline state. Read-only: change nothing.
    - **Spec:** score /10 and whether a human approved it.
    - **Tasks:** one line each — id, title, status, allowed files.
    - **QA heal loops:** n/3.
-   - **Audit trail:** the last 10 entries as `time · actor · event · detail`, calling out any BLOCKED, ESCAPE_HATCH, or REQUEST_FILE events — those are the governance story.
-   - **Metrics:** per-stage seconds + model, if present.
+   - **Audit trail:** the last 10 entries as `time · actor · event · detail`, calling out any BLOCKED, ESCAPE_HATCH, REQUEST_FILE, or STAGE_FORCED events — those are the governance story. The full trail is `.crunchflow/audit.jsonl` (append-only); `state.json` holds only the last 500 for display.
+   - **Measured timings:** run `cf_state.py timings` — durations derived from the audit trail, not self-reported.
+   - **Token usage:** the `usage` block in the state JSON, summed from the session transcript (a `Stop` hook refreshes it).
+   - **Spec integrity:** run `cf_state.py verify-spec` and report the result — if the approved spec no longer matches, say so loudly, because the build is blocked.
 
 3. End with the single next action: `/crunchflow:crunch-approve` if the stage is `awaiting_approval`; "pipeline is mid-build, let it finish" if building; `/crunchflow:crunch "<idea>"` if idle/ended.

@@ -11,7 +11,12 @@ rule stays absolute.
   python mutate.py status                            # is a mutation live?
 
 The active mutation is recorded in .crunchflow/mutation.json; the pristine
-file is kept in .crunchflow/backups/.
+file is kept in .crunchflow/backups/, named after the file's full relative
+path so that two files called app.py cannot clobber each other's backup.
+
+Order matters: the backup is copied and the record written BEFORE the source
+file is touched. A crash or Ctrl-C mid-sabotage then leaves a restorable
+record, never sabotaged code that nothing knows about.
 """
 import argparse
 import json
@@ -44,6 +49,18 @@ MUTATIONS = [
     (r"(?<![+\-*/=])\+(?![+=])", "-", "+ flipped to -"),
     (r"(?<![+\-*/=])-(?![-=>])", "+", "- flipped to +"),
 ]
+
+
+def backup_name(target):
+    """A backup filename unique per relative path, not merely per basename."""
+    rel = os.path.relpath(target).replace(os.sep, "/").lstrip("./")
+    return rel.replace("/", "__") + ".bak"
+
+
+def write_record(record):
+    os.makedirs(os.path.dirname(RECORD), exist_ok=True)
+    with open(RECORD, "w", encoding="utf-8") as f:
+        json.dump(record, f, indent=2)
 
 
 def candidate_lines(lines):
@@ -89,12 +106,8 @@ def cmd_sabotage(args):
             continue
 
         os.makedirs(BACKUP_DIR, exist_ok=True)
-        backup = os.path.join(BACKUP_DIR, os.path.basename(target) + ".bak")
+        backup = os.path.join(BACKUP_DIR, backup_name(target))
         shutil.copy2(target, backup)
-
-        lines[line_no] = mutated
-        with open(target, "w", encoding="utf-8") as f:
-            f.writelines(lines)
 
         record = {
             "file": target.replace("\\", "/"),
@@ -104,9 +117,18 @@ def cmd_sabotage(args):
             "mutated": mutated.rstrip("\n"),
             "mutation": desc,
         }
-        os.makedirs(os.path.dirname(RECORD), exist_ok=True)
-        with open(RECORD, "w", encoding="utf-8") as f:
-            json.dump(record, f, indent=2)
+        # Record first. A crash between here and the write leaves a
+        # restorable record, which is recoverable; the reverse order leaves
+        # sabotaged code with nothing pointing at it, which is not.
+        record["applied"] = False
+        write_record(record)
+
+        lines[line_no] = mutated
+        with open(target, "w", encoding="utf-8") as f:
+            f.writelines(lines)
+
+        record["applied"] = True
+        write_record(record)
 
         print("MUTATION APPLIED - now run the test suite; it MUST fail.")
         print(json.dumps(record, indent=2))
@@ -120,15 +142,24 @@ def cmd_restore(_args):
         sys.exit("mutate: no live mutation to restore.")
     with open(RECORD, "r", encoding="utf-8") as f:
         record = json.load(f)
+    if not os.path.exists(record["backup"]):
+        sys.exit("mutate: backup %s is gone - restore by hand from version control."
+                 % record["backup"])
     shutil.copy2(record["backup"], record["file"])
     os.remove(RECORD)
-    print("restored %s (line %d back to original)." % (record["file"], record["line"]))
+    how = "applied" if record.get("applied", True) else "pending (never applied)"
+    print("restored %s (line %d back to original; the mutation was %s)."
+          % (record["file"], record["line"], how))
 
 
 def cmd_status(_args):
     if os.path.exists(RECORD):
         with open(RECORD, "r", encoding="utf-8") as f:
-            print(f.read())
+            record = json.load(f)
+        if not record.get("applied", True):
+            print("PENDING mutation record (interrupted, or never applied) - "
+                  "run 'restore' to clear it safely.")
+        print(json.dumps(record, indent=2))
     else:
         print("clean — no live mutation.")
 

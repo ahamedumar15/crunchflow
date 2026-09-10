@@ -1,0 +1,12 @@
+# Deliberately narrow: real errors and undefined names, not style opinions.
+# The codebase is stdlib-only and % -formatted on purpose (it must run on any
+# Python 3.9+ a user happens to have), so cosmetic rules would fight the design.
+line-length = 120
+
+[lint]
+select = ["E4", "E7", "E9", "F"]
+
+[lint.per-file-ignores]
+# The test helpers must be importable from a sibling directory, which means
+# sys.path.insert has to run before the import.
+"crunchflow/tests/*" = ["E402"]

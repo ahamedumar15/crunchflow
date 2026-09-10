@@ -1,12 +1,15 @@
 """cf_state.py — state machine, request-file budget, reset, and the write lock."""
+import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from helpers import cf, read_state, events
+from helpers import (CF, SPEC_BODY, audit_entries, cf, events, read_state,
+                     walk_to_awaiting_approval, write_doc, write_spec)
 
 
 class CfStateTest(unittest.TestCase):
@@ -41,7 +44,7 @@ class CfStateTest(unittest.TestCase):
         cf(self.cwd, "init", "--idea", "x")
         r = cf(self.cwd, "approve", check=False)
         self.assertNotEqual(r.returncode, 0)
-        cf(self.cwd, "set-stage", "awaiting_approval")
+        walk_to_awaiting_approval(self.cwd)
         cf(self.cwd, "approve")
         state = read_state(self.cwd)
         self.assertTrue(state["spec_approved"])
@@ -93,7 +96,10 @@ class CfStateTest(unittest.TestCase):
         cf(self.cwd, "reset")
         self.assertFalse(os.path.exists(os.path.join(self.cwd, ".crunchflow", "state.json")))
         archive = os.path.join(self.cwd, ".crunchflow", "archive")
-        self.assertEqual(len(os.listdir(archive)), 1)
+        archived = sorted(os.listdir(archive))
+        self.assertEqual(len(archived), 2, archived)
+        self.assertTrue(any(n.endswith("-audit.jsonl") for n in archived),
+                        "the audit trail must be archived, never discarded")
 
     def test_reset_force_abandons_active_run(self):
         cf(self.cwd, "init", "--idea", "x")
@@ -112,6 +118,150 @@ class CfStateTest(unittest.TestCase):
         self.assertEqual(events(self.cwd).count("CONC"), n)
         lock = os.path.join(self.cwd, ".crunchflow", "state.lock")
         self.assertFalse(os.path.exists(lock), "lock file must not leak")
+
+
+    # -- the pipeline's shape lives in code, not in a prompt -----------------
+
+    def test_illegal_transition_is_refused(self):
+        cf(self.cwd, "init", "--idea", "x")
+        r = cf(self.cwd, "set-stage", "developer", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("illegal transition", r.stderr)
+        self.assertEqual(read_state(self.cwd)["stage"], "idle")
+
+    def test_approval_cannot_be_reached_by_skipping_stages(self):
+        """The whole product is a human approving a spec. Reaching that gate
+        with no analyst, no designs and no spec would make it meaningless."""
+        cf(self.cwd, "init", "--idea", "x")
+        for stage in ("awaiting_approval", "planner", "qa", "release"):
+            r = cf(self.cwd, "set-stage", stage, check=False)
+            self.assertNotEqual(r.returncode, 0, "idle -> %s should be illegal" % stage)
+
+    def test_stage_needs_the_previous_stage_artifact(self):
+        cf(self.cwd, "init", "--idea", "x")
+        cf(self.cwd, "set-stage", "analyst")
+        r = cf(self.cwd, "set-stage", "architects", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("docs/01-brief.md", r.stderr)
+        write_doc(self.cwd, "docs/01-brief.md")
+        cf(self.cwd, "set-stage", "architects")
+        self.assertEqual(read_state(self.cwd)["stage"], "architects")
+
+    def test_force_overrides_but_is_audited(self):
+        cf(self.cwd, "init", "--idea", "x")
+        cf(self.cwd, "set-stage", "developer", "--force")
+        self.assertEqual(read_state(self.cwd)["stage"], "developer")
+        self.assertIn("STAGE_FORCED", events(self.cwd))
+
+    def test_heal_loop_transition_is_legal(self):
+        """qa -> developer must stay open, or nothing can ever be healed."""
+        cf(self.cwd, "init", "--idea", "x")
+        write_doc(self.cwd, "docs/03-tasks.md")
+        cf(self.cwd, "set-stage", "qa", "--force")
+        cf(self.cwd, "set-stage", "developer")
+        self.assertEqual(read_state(self.cwd)["stage"], "developer")
+
+    # -- approval is bound to the spec's bytes -------------------------------
+
+    def test_approve_refuses_a_missing_spec(self):
+        cf(self.cwd, "init", "--idea", "x")
+        cf(self.cwd, "set-stage", "awaiting_approval", "--force")
+        r = cf(self.cwd, "approve", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("does not exist", r.stderr)
+        self.assertFalse(read_state(self.cwd)["spec_approved"])
+
+    def test_approve_refuses_a_stub_spec(self):
+        cf(self.cwd, "init", "--idea", "x")
+        cf(self.cwd, "set-stage", "awaiting_approval", "--force")
+        write_spec(self.cwd, "# Spec\nTBD\n")
+        r = cf(self.cwd, "approve", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("non-blank lines", r.stderr)
+
+    def test_approve_records_the_spec_hash(self):
+        cf(self.cwd, "init", "--idea", "x")
+        walk_to_awaiting_approval(self.cwd)
+        cf(self.cwd, "approve")
+        digest = read_state(self.cwd)["spec_sha256"]
+        self.assertEqual(len(digest), 64)
+        self.assertIn("SPEC_APPROVED", events(self.cwd))
+        self.assertIn("matches approval", cf(self.cwd, "verify-spec").stdout)
+
+    def test_verify_spec_reports_tampering(self):
+        cf(self.cwd, "init", "--idea", "x")
+        walk_to_awaiting_approval(self.cwd)
+        cf(self.cwd, "approve")
+        write_spec(self.cwd, SPEC_BODY + "and one more thing\n")
+        r = cf(self.cwd, "verify-spec", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("NO LONGER MATCHES", r.stderr)
+
+    # -- paths are validated, never silently rewritten -----------------------
+
+    def test_traversal_in_request_file_is_refused(self):
+        cf(self.cwd, "init", "--idea", "x")
+        cf(self.cwd, "start-task", "--id", "T1", "--title", "t", "--files", "src/a.py")
+        r = cf(self.cwd, "request-file", "../../src/elsewhere.py",
+               "--reason", "sneaky", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(read_state(self.cwd)["current_task"]["file_requests"], 0)
+
+    def test_traversal_in_start_task_is_refused(self):
+        cf(self.cwd, "init", "--idea", "x")
+        r = cf(self.cwd, "start-task", "--id", "T1", "--title", "t",
+               "--files", "src/a.py,../outside.py", check=False)
+        self.assertNotEqual(r.returncode, 0)
+
+    # -- telemetry is measured, not self-reported ----------------------------
+
+    def test_timings_are_derived_from_the_audit_trail(self):
+        cf(self.cwd, "init", "--idea", "x")
+        cf(self.cwd, "set-stage", "analyst")
+        write_doc(self.cwd, "docs/01-brief.md")
+        cf(self.cwd, "set-stage", "architects")
+        out = cf(self.cwd, "timings").stdout
+        self.assertIn("analyst", out)
+        self.assertIn("total", out)
+
+    def test_usage_is_summed_from_a_real_transcript(self):
+        cf(self.cwd, "init", "--idea", "x")
+        transcript = os.path.join(self.cwd, "transcript.jsonl")
+        records = [
+            {"type": "assistant", "message": {"model": "claude-haiku-4-5", "usage": {
+                "input_tokens": 100, "output_tokens": 20,
+                "cache_read_input_tokens": 7, "cache_creation_input_tokens": 3}}},
+            {"type": "assistant", "message": {"model": "claude-haiku-4-5", "usage": {
+                "input_tokens": 50, "output_tokens": 5}}},
+            {"type": "user", "message": {"content": "no usage on this one"}},
+            {"garbage": True},
+        ]
+        with open(transcript, "w", encoding="utf-8", newline="\n") as f:
+            for record in records:
+                f.write(json.dumps(record) + "\n")
+        cf(self.cwd, "usage", "--transcript", transcript)
+        usage = read_state(self.cwd)["usage"]["claude-haiku-4-5"]
+        self.assertEqual(usage["messages"], 2)
+        self.assertEqual(usage["input"], 150)
+        self.assertEqual(usage["output"], 25)
+        self.assertEqual(usage["cache_read"], 7)
+        self.assertIn("USAGE", events(self.cwd))
+
+    def test_usage_from_hook_never_fails_the_session(self):
+        """A Stop hook that errors is a Stop hook that annoys the user."""
+        r = subprocess.run([sys.executable, CF, "usage", "--from-hook"],
+                           cwd=self.cwd, input="not json", capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0)
+
+    # -- the audit trail is a trail, not a ring buffer -----------------------
+
+    def test_audit_trail_is_append_only(self):
+        cf(self.cwd, "init", "--idea", "x")
+        for i in range(5):
+            cf(self.cwd, "log", "test", "TICK", "--detail", str(i))
+        entries = audit_entries(self.cwd)
+        self.assertEqual(sum(1 for e in entries if e["event"] == "TICK"), 5)
+        self.assertTrue(all("ts" in e and "actor" in e for e in entries))
 
 
 if __name__ == "__main__":

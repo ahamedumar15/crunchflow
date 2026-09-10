@@ -1,13 +1,22 @@
 #!/usr/bin/env python3
-"""dashboard.py — Mission Control: render .crunchflow/state.json -> dashboard.html.
+"""dashboard.py — Mission Control: render the run -> dashboard.html.
 
 Static HTML, no server. Regenerate any time:  python dashboard.py [--out dashboard.html]
+
+Reads two files: .crunchflow/state.json (what is true now) and
+.crunchflow/audit.jsonl (everything that happened, append-only). Every number
+shown here is measured - stage durations come from the audit trail's own
+timestamps and token counts from the harness transcript. Nothing on this page
+is a figure a model reported about itself.
 """
 import argparse
 import html
 import json
 import os
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import cf_common as common  # noqa: E402  (sys.path must be set before this import)
 
 PIPELINE = ["analyst", "architects", "judge", "awaiting_approval",
             "planner", "developer", "qa", "release"]
@@ -55,11 +64,18 @@ def stage_lights(state):
     stage = state.get("stage", "idle")
     failed = stage == "failed"
     done_all = stage == "done"
-    idx = PIPELINE.index(stage) if stage in PIPELINE else (len(PIPELINE) if done_all else -1)
+    # On failure, light up the stage it ACTUALLY failed at - not always QA.
+    failed_at = state.get("failed_at") if failed else None
+    if failed and failed_at in PIPELINE:
+        idx = PIPELINE.index(failed_at)
+    elif stage in PIPELINE:
+        idx = PIPELINE.index(stage)
+    else:
+        idx = len(PIPELINE) if done_all else -1
     cells = []
     for i, s in enumerate(PIPELINE):
         cls = "done" if (done_all or i < idx) else ("current" if i == idx else "")
-        if failed and s == "qa":
+        if failed and s == failed_at:
             cls = "failed"
         label = "⏸ human gate" if s == "awaiting_approval" else s
         cells.append('<div class="light %s">%s</div>' % (cls, esc(label)))
@@ -84,19 +100,44 @@ def tasks_table(state):
             % "".join(rows))
 
 
-def metrics_table(state):
+def timings_table(entries):
+    """Durations derived from the audit trail, not self-reported by an agent."""
     rows = []
-    for stage, m in (state.get("metrics") or {}).items():
+    total = 0
+    for stage, seconds, visits in common.stage_timings(entries):
+        total += seconds
         rows.append("<tr><td>%s</td><td>%ss</td><td>%s</td></tr>"
-                    % (esc(stage), esc(m.get("seconds")), esc(m.get("model"))))
+                    % (esc(stage), esc(seconds), esc(visits)))
     if not rows:
-        rows = ["<tr><td colspan='3'>no metrics yet</td></tr>"]
-    return "<table><tr><th>Stage</th><th>Time</th><th>Model</th></tr>%s</table>" % "".join(rows)
+        return "<table><tr><td>no stage transitions recorded yet</td></tr></table>"
+    rows.append("<tr><th>total</th><th>%ss</th><th></th></tr>" % esc(total))
+    return ("<table><tr><th>Stage</th><th>Measured time</th><th>Visits</th></tr>%s"
+            "</table>" % "".join(rows))
 
 
-def audit_table(state):
+def usage_table(state):
+    """Real token counts, summed from the harness transcript by cf_state.py."""
+    usage = state.get("usage") or {}
+    if not usage:
+        return ("<table><tr><td>no usage recorded yet - run "
+                "<code>cf_state.py usage</code> (the Stop hook does this "
+                "automatically)</td></tr></table>")
+    rows, billed = [], 0
+    for model, u in sorted(usage.items()):
+        billed += u.get("input", 0) + u.get("output", 0)
+        rows.append("<tr><td><code>%s</code></td><td>%s</td><td>%s</td><td>%s</td>"
+                    "<td>%s</td><td>%s</td></tr>"
+                    % (esc(model), esc(u.get("messages")), esc(u.get("input")),
+                       esc(u.get("output")), esc(u.get("cache_read")),
+                       esc(u.get("cache_write"))))
+    rows.append("<tr><th>billed in+out</th><th colspan='5'>%s tokens</th></tr>" % esc(billed))
+    return ("<table><tr><th>Model</th><th>Msgs</th><th>Input</th><th>Output</th>"
+            "<th>Cache read</th><th>Cache write</th></tr>%s</table>" % "".join(rows))
+
+
+def audit_table(entries):
     rows = []
-    for e in reversed(state.get("audit", [])):
+    for e in reversed(entries):
         rows.append(
             "<tr><td>%s</td><td>%s</td><td class='evt-%s'>%s</td><td>%s</td></tr>"
             % (esc(e.get("ts")), esc(e.get("actor")), esc(e.get("event")),
@@ -108,8 +149,11 @@ def audit_table(state):
             "<th>Detail</th></tr>%s</table></div>" % "".join(rows))
 
 
-def render(state):
-    blocked = sum(1 for e in state.get("audit", []) if e.get("event") == "BLOCKED")
+def render(state, entries):
+    blocked = sum(1 for e in entries if e.get("event") == "BLOCKED")
+    billed = sum(u.get("input", 0) + u.get("output", 0)
+                 for u in (state.get("usage") or {}).values())
+    spec_hash = state.get("spec_sha256")
     done_tasks = sum(1 for t in state.get("tasks", []) if t.get("status") == "done")
     cards = [
         ("Stage", state.get("stage", "idle")),
@@ -118,6 +162,8 @@ def render(state):
         ("Tasks done", "%d/%d" % (done_tasks, len(state.get("tasks", [])))),
         ("QA heal loops", "%s/3" % state.get("qa_loops", 0)),
         ("Hook blocks", blocked),
+        ("Spec hash", (spec_hash[:10] + "…") if spec_hash else "—"),
+        ("Billed tokens", "{:,}".format(billed) if billed else "—"),
     ]
     cards_html = "".join(
         "<div class='card'><div class='k'>%s</div><div class='v'>%s</div></div>"
@@ -130,12 +176,15 @@ def render(state):
 <h2>Pipeline</h2>%s
 <h2>Vitals</h2><div class="cards">%s</div>
 <h2>Tasks &amp; traceability</h2>%s
-<h2>Per-stage metrics (time / model = token cost control)</h2>%s
-<h2>Audit trail (every gate decision, newest first)</h2>%s
-<p class="sub" style="margin-top:20px">generated from .crunchflow/state.json — the single source of truth</p>
+<h2>Measured stage durations (from the audit trail’s own timestamps)</h2>%s
+<h2>Token usage (summed from the harness transcript, not self-reported)</h2>%s
+<h2>Audit trail (every gate decision, newest first — %d entries)</h2>%s
+<p class="sub" style="margin-top:20px">state: .crunchflow/state.json · trail:
+.crunchflow/audit.jsonl (append-only, never truncated)</p>
 </body></html>""" % (CSS, esc(state.get("idea", "?")), esc(state.get("mode", "full")),
                      esc(state.get("started", "?")), stage_lights(state), cards_html,
-                     tasks_table(state), metrics_table(state), audit_table(state))
+                     tasks_table(state), timings_table(entries), usage_table(state),
+                     len(entries), audit_table(entries))
 
 
 def main():
@@ -143,15 +192,15 @@ def main():
     p.add_argument("--out", default="dashboard.html")
     args = p.parse_args()
 
-    path = os.path.join(os.getcwd(), ".crunchflow", "state.json")
     try:
-        with open(path, "r", encoding="utf-8") as f:
+        with open(common.state_path(), "r", encoding="utf-8") as f:
             state = json.load(f)
     except (OSError, ValueError):
         sys.exit("dashboard: no .crunchflow/state.json found — run /crunch first.")
 
+    entries = common.read_audit(state=state)
     with open(args.out, "w", encoding="utf-8") as f:
-        f.write(render(state))
+        f.write(render(state, entries))
     print("dashboard written: %s" % args.out)
 
 

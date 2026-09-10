@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""cf_common.py — helpers shared by cf_state.py and dashboard.py.
+
+Dependency-free and deliberately small.
+
+`gate.py` does NOT import this module. The gate is the one component that must
+run even if `scripts/` is missing, unreadable, or mid-edit, so it keeps its own
+copy of the one function it needs (`append_audit`). That duplication is a
+choice: an import error in the referee would fail the whole governance layer
+open, and eight lines are cheaper than that risk.
+"""
+import datetime
+import json
+import os
+
+AUDIT_BASENAME = "audit.jsonl"
+TRANSCRIPT_POINTER = "transcript.path"
+TS_FORMAT = "%Y-%m-%dT%H:%M:%S"
+
+
+def state_dir(cwd=None):
+    return os.path.join(cwd or os.getcwd(), ".crunchflow")
+
+
+def state_path(cwd=None):
+    return os.path.join(state_dir(cwd), "state.json")
+
+
+def audit_path(cwd=None):
+    return os.path.join(state_dir(cwd), AUDIT_BASENAME)
+
+
+def transcript_pointer_path(cwd=None):
+    return os.path.join(state_dir(cwd), TRANSCRIPT_POINTER)
+
+
+def now():
+    return datetime.datetime.now().strftime(TS_FORMAT)
+
+
+def append_audit(entry, cwd=None):
+    """Append one audit entry to the append-only trail.
+
+    O_APPEND + a single write is atomic enough for concurrent writers on both
+    POSIX and Windows for lines this size, so no lock is needed — which is the
+    point: the audit trail costs O(1) per event instead of rewriting state.json.
+    """
+    path = audit_path(cwd)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        line = (json.dumps(entry, ensure_ascii=False) + "\n").encode("utf-8")
+        fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY)
+        try:
+            os.write(fd, line)
+        finally:
+            os.close(fd)
+        return True
+    except OSError:
+        return False  # never let an audit failure break the caller
+
+
+def read_audit(cwd=None, state=None):
+    """The full trail from audit.jsonl, falling back to the state.json window."""
+    path = audit_path(cwd)
+    entries = []
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue  # a torn line loses one event, never the trail
+                if isinstance(entry, dict):
+                    entries.append(entry)
+    except OSError:
+        pass
+    if not entries and isinstance(state, dict):
+        return list(state.get("audit") or [])
+    return entries
+
+
+def _ts(value):
+    try:
+        return datetime.datetime.strptime(value, TS_FORMAT)
+    except (TypeError, ValueError):
+        return None
+
+
+def _int(value):
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def stage_timings(entries):
+    """Measured stage durations, derived from the audit trail's own timestamps.
+
+    Returns [(stage, seconds, visits)] in the order stages were first entered.
+    Nothing here is self-reported: every number comes from a timestamp written
+    by cf_state.py at the moment the stage actually changed.
+    """
+    marks = []
+    end = None
+    for e in entries:
+        ts = _ts(e.get("ts"))
+        if ts is None:
+            continue
+        event = e.get("event")
+        if event == "PIPELINE_STARTED":
+            marks.append((ts, "idle"))
+        elif event in ("STAGE", "STAGE_FORCED"):
+            detail = e.get("detail") or ""
+            if "->" in detail:
+                marks.append((ts, detail.split("->")[-1].strip()))
+        elif event == "PIPELINE_ENDED":
+            end = ts
+    if not marks:
+        return []
+    if end is None:
+        end = max(ts for ts, _ in marks)
+
+    totals, visits, order = {}, {}, []
+    for i, (ts, stage) in enumerate(marks):
+        stop = marks[i + 1][0] if i + 1 < len(marks) else end
+        seconds = max(0, int((stop - ts).total_seconds()))
+        if stage not in totals:
+            order.append(stage)
+            totals[stage] = 0
+            visits[stage] = 0
+        totals[stage] += seconds
+        visits[stage] += 1
+    return [(s, totals[s], visits[s]) for s in order]
+
+
+def parse_transcript(path):
+    """Real token usage per model, read from a Claude Code transcript JSONL.
+
+    Tolerant by design: transcript shapes change, and a metric that crashes is
+    worse than a metric that reports what it could find.
+    """
+    totals = {}
+    if not path or not os.path.exists(path):
+        return totals
+    try:
+        handle = open(path, "r", encoding="utf-8", errors="replace")
+    except OSError:
+        return totals
+    with handle as f:
+        for line in f:
+            line = line.strip()
+            if not line.startswith("{"):
+                continue
+            try:
+                record = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(record, dict):
+                continue
+            message = record.get("message")
+            if not isinstance(message, dict):
+                message = record
+            usage = message.get("usage")
+            if not isinstance(usage, dict):
+                continue
+            model = message.get("model") or record.get("model") or "unknown"
+            bucket = totals.setdefault(str(model), {
+                "messages": 0, "input": 0, "output": 0,
+                "cache_read": 0, "cache_write": 0,
+            })
+            bucket["messages"] += 1
+            bucket["input"] += _int(usage.get("input_tokens"))
+            bucket["output"] += _int(usage.get("output_tokens"))
+            bucket["cache_read"] += _int(usage.get("cache_read_input_tokens"))
+            bucket["cache_write"] += _int(usage.get("cache_creation_input_tokens"))
+    return totals
+
+
+def spec_sha256(cwd=None, rel="docs/02-spec.md"):
+    """sha256 of the spec file, or None if it isn't there."""
+    import hashlib
+    path = os.path.join(cwd or os.getcwd(), *rel.split("/"))
+    try:
+        with open(path, "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+    except OSError:
+        return None

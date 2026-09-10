@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  governance-tests:
+    name: tests · ${{ matrix.os }} · py${{ matrix.python }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # The governance layer has real platform-specific logic (case-folded
+        # path comparison, the Windows PermissionError retry, the py -3
+        # launcher fallback). A cross-OS matrix is what makes that reasoning
+        # a claim we can prove rather than one we assert in a README.
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ["3.9", "3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Run the governance test suite
+        working-directory: crunchflow
+        run: python -m unittest discover -s tests -v
+
+  lint:
+    name: lint · ruff + manifests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install ruff
+        run: pip install ruff
+      - name: Lint (errors and undefined names)
+        run: ruff check .
+      - name: Validate plugin manifests and hook wiring
+        run: |
+          python - <<'PY'
+          import json, pathlib, sys
+          files = [
+              ".claude-plugin/marketplace.json",
+              "crunchflow/.claude-plugin/plugin.json",
+              "crunchflow/hooks/hooks.json",
+          ]
+          for name in files:
+              json.loads(pathlib.Path(name).read_text(encoding="utf-8"))
+              print("ok:", name)
+          hooks = json.loads(pathlib.Path("crunchflow/hooks/hooks.json").read_text(encoding="utf-8"))
+          matchers = [m.get("matcher") for m in hooks["hooks"]["PreToolUse"]]
+          missing = [t for t in ("Write", "Bash") if not any(t in (m or "") for m in matchers)]
+          if missing:
+              sys.exit("gate is not wired for: %s" % missing)
+          print("gate wired for:", matchers)
+          PY

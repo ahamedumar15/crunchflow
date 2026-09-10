@@ -9,6 +9,25 @@
             "command": "python \"${CLAUDE_PLUGIN_ROOT}/hooks/gate.py\" || python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/gate.py\" || py -3 \"${CLAUDE_PLUGIN_ROOT}/hooks/gate.py\""
           }
         ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python \"${CLAUDE_PLUGIN_ROOT}/hooks/gate.py\" || python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/gate.py\" || py -3 \"${CLAUDE_PLUGIN_ROOT}/hooks/gate.py\""
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python \"${CLAUDE_PLUGIN_ROOT}/scripts/cf_state.py\" usage --from-hook || python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/cf_state.py\" usage --from-hook || py -3 \"${CLAUDE_PLUGIN_ROOT}/scripts/cf_state.py\" usage --from-hook"
+          }
+        ]
       }
     ]
   }

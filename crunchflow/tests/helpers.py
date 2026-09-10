@@ -8,6 +8,14 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CF = os.path.join(ROOT, "scripts", "cf_state.py")
 GATE = os.path.join(ROOT, "hooks", "gate.py")
 MUTATE = os.path.join(ROOT, "scripts", "mutate.py")
+DASHBOARD = os.path.join(ROOT, "scripts", "dashboard.py")
+
+SPEC_BODY = "\n".join(["# Spec: thing", "SPEC SCORE: 9/10"]
+                      + ["- AC-1.%d: something measurable" % i for i in range(1, 12)]) + "\n"
+
+
+TAMPERED_SPEC = SPEC_BODY.replace("something measurable",
+                                  "whatever the code happens to do")
 
 
 def cf(cwd, *args, check=True):
@@ -18,12 +26,22 @@ def cf(cwd, *args, check=True):
     return r
 
 
-def gate(cwd, file_path, tool="Write", raw_stdin=None):
-    payload = raw_stdin if raw_stdin is not None else json.dumps(
-        {"tool_name": tool, "tool_input": {"file_path": file_path}, "cwd": cwd}
-    )
+def gate(cwd, file_path, tool="Write", raw_stdin=None, command=None, transcript=None):
+    if raw_stdin is not None:
+        payload = raw_stdin
+    else:
+        tool_input = {"command": command} if command is not None else {"file_path": file_path}
+        body = {"tool_name": "Bash" if command is not None else tool,
+                "tool_input": tool_input, "cwd": cwd}
+        if transcript:
+            body["transcript_path"] = transcript
+        payload = json.dumps(body)
     return subprocess.run([sys.executable, GATE], input=payload,
                           cwd=cwd, capture_output=True, text=True, encoding="utf-8")
+
+
+def bash_gate(cwd, command):
+    return gate(cwd, "", command=command)
 
 
 def decision(result):
@@ -42,10 +60,50 @@ def mutate(cwd, *args, check=True):
     return r
 
 
+def dashboard(cwd, *args, check=True):
+    r = subprocess.run([sys.executable, DASHBOARD] + list(args),
+                       cwd=cwd, capture_output=True, text=True)
+    if check and r.returncode != 0:
+        raise AssertionError("dashboard %s failed:\n%s\n%s" % (args, r.stdout, r.stderr))
+    return r
+
+
 def read_state(cwd):
     with open(os.path.join(cwd, ".crunchflow", "state.json"), encoding="utf-8") as f:
         return json.load(f)
 
 
+def audit_entries(cwd):
+    """The append-only trail, which is the real record."""
+    path = os.path.join(cwd, ".crunchflow", "audit.jsonl")
+    if not os.path.exists(path):
+        return list(read_state(cwd).get("audit") or [])
+    with open(path, encoding="utf-8") as f:
+        return [json.loads(line) for line in f if line.strip()]
+
+
 def events(cwd):
-    return [e["event"] for e in read_state(cwd).get("audit", [])]
+    return [e["event"] for e in audit_entries(cwd)]
+
+
+def write_doc(cwd, rel, body="placeholder\n"):
+    path = os.path.join(cwd, *rel.split("/"))
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(body)
+    return path
+
+
+def write_spec(cwd, body=SPEC_BODY):
+    return write_doc(cwd, "docs/02-spec.md", body)
+
+
+def walk_to_awaiting_approval(cwd):
+    """Drive the real state machine, artifact by artifact, to the human gate."""
+    cf(cwd, "set-stage", "analyst")
+    write_doc(cwd, "docs/01-brief.md", "# Brief\nFR-1: a thing\n")
+    cf(cwd, "set-stage", "architects")
+    write_doc(cwd, "docs/design-simplicity.md", "# Design\n")
+    cf(cwd, "set-stage", "judge")
+    write_spec(cwd)
+    cf(cwd, "set-stage", "awaiting_approval")

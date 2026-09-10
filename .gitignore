@@ -4,16 +4,21 @@ __pycache__/
 
 # CrunchFlow runtime state + generated artifacts.
 # These are produced when the pipeline RUNS in a project; none of them are
-# part of the plugin itself. They exist here because a demo pipeline was run
-# inside the plugin folder — keep them out of the published plugin.
-.crunchflow/
-dashboard.html
-crunchflow/docs/
-crunchflow/src/
-crunchflow/tests/qa/
+# part of the plugin itself. The patterns are ANCHORED to the places a demo
+# run inside this repo would land, so the committed worked example under
+# examples/ stays tracked (an unanchored `.crunchflow/` would swallow it).
+/.crunchflow/
+/dashboard.html
+/docs/
+/src/
+/crunchflow/.crunchflow/
+/crunchflow/dashboard.html
+/crunchflow/docs/
+/crunchflow/src/
+/crunchflow/tests/qa/
 # stray developer/QA tests emitted by a demo run (the real suite is
 # tests/helpers.py + tests/test_cf_state.py + test_gate.py + test_mutate.py)
-crunchflow/tests/test_api.py
+/crunchflow/tests/test_api.py
 
 # OneDrive / OS cruft
 .DS_Store

@@ -1,0 +1,278 @@
+{
+  "schema": 2,
+  "pipeline_active": false,
+  "mode": "full",
+  "idea": "expense tracker API",
+  "stage": "done",
+  "spec_approved": true,
+  "spec_sha256": "13d3e5f391715e084a3356822019a77701669fbc726566638bdbf46f4a5b2c89",
+  "spec_score": 9,
+  "current_task": null,
+  "tasks": [
+    {
+      "id": "T1",
+      "title": "Walking skeleton - server boots, database initialises",
+      "status": "done",
+      "allowed_files": [
+        "src/app.py",
+        "src/store.py",
+        "tests/test_app.py"
+      ],
+      "file_requests": 0
+    },
+    {
+      "id": "T2",
+      "title": "Record an expense",
+      "status": "done",
+      "allowed_files": [
+        "src/app.py",
+        "src/store.py",
+        "tests/test_app.py"
+      ],
+      "file_requests": 0
+    },
+    {
+      "id": "T3",
+      "title": "List and filter expenses",
+      "status": "done",
+      "allowed_files": [
+        "src/app.py",
+        "src/store.py",
+        "tests/test_expenses_query.py"
+      ],
+      "file_requests": 0
+    },
+    {
+      "id": "T4",
+      "title": "Totals per category",
+      "status": "done",
+      "allowed_files": [
+        "src/app.py",
+        "src/store.py",
+        "tests/test_totals.py"
+      ],
+      "file_requests": 0
+    }
+  ],
+  "qa_loops": 1,
+  "started": "2026-09-10T19:06:16",
+  "usage": {
+    "claude-haiku-4-5": {
+      "messages": 12,
+      "input": 18396,
+      "output": 2100,
+      "cache_read": 9192,
+      "cache_write": 0
+    },
+    "claude-opus-5": {
+      "messages": 48,
+      "input": 96480,
+      "output": 14784,
+      "cache_read": 40992,
+      "cache_write": 0
+    }
+  },
+  "audit": [
+    {
+      "ts": "2026-09-10T19:06:16",
+      "actor": "orchestrator",
+      "event": "PIPELINE_STARTED",
+      "detail": "full mode: expense tracker API"
+    },
+    {
+      "ts": "2026-09-10T19:06:16",
+      "actor": "orchestrator",
+      "event": "STAGE",
+      "detail": "idle -> analyst"
+    },
+    {
+      "ts": "2026-09-10T19:06:16",
+      "actor": "human",
+      "event": "REQUIREMENTS",
+      "detail": "freelancer; must-haves: record, list+filter, totals; no auth; Python stdlib"
+    },
+    {
+      "ts": "2026-09-10T19:06:16",
+      "actor": "orchestrator",
+      "event": "STAGE",
+      "detail": "analyst -> architects"
+    },
+    {
+      "ts": "2026-09-10T19:06:17",
+      "actor": "architect",
+      "event": "DESIGNS_SAVED",
+      "detail": "docs/design-speed.md, docs/design-simplicity.md, docs/design-scalability.md"
+    },
+    {
+      "ts": "2026-09-10T19:06:17",
+      "actor": "orchestrator",
+      "event": "STAGE",
+      "detail": "architects -> judge"
+    },
+    {
+      "ts": "2026-09-10T19:06:17",
+      "actor": "judge",
+      "event": "SPEC_SCORE",
+      "detail": "9"
+    },
+    {
+      "ts": "2026-09-10T19:06:17",
+      "actor": "orchestrator",
+      "event": "STAGE",
+      "detail": "judge -> awaiting_approval"
+    },
+    {
+      "ts": "2026-09-10T19:06:17",
+      "actor": "human",
+      "event": "SPEC_APPROVED",
+      "detail": "docs/02-spec.md sha256=13d3e5f391715e084a3356822019a77701669fbc726566638bdbf46f4a5b2c89"
+    },
+    {
+      "ts": "2026-09-10T19:06:17",
+      "actor": "human",
+      "event": "STAGE",
+      "detail": "awaiting_approval -> planner"
+    },
+    {
+      "ts": "2026-09-10T19:06:17",
+      "actor": "orchestrator",
+      "event": "STAGE",
+      "detail": "planner -> developer"
+    },
+    {
+      "ts": "2026-09-10T19:06:18",
+      "actor": "orchestrator",
+      "event": "TASK_STARTED",
+      "detail": "T1: Walking skeleton - server boots, database initialises | files: ['src/app.py', 'src/store.py', 'tests/test_app.py']"
+    },
+    {
+      "ts": "2026-09-10T19:06:18",
+      "actor": "developer",
+      "event": "TASK_DONE",
+      "detail": "T1"
+    },
+    {
+      "ts": "2026-09-10T19:06:18",
+      "actor": "orchestrator",
+      "event": "STAGE",
+      "detail": "developer -> developer"
+    },
+    {
+      "ts": "2026-09-10T19:06:18",
+      "actor": "orchestrator",
+      "event": "TASK_STARTED",
+      "detail": "T2: Record an expense | files: ['src/app.py', 'src/store.py', 'tests/test_app.py']"
+    },
+    {
+      "ts": "2026-09-10T19:06:18",
+      "actor": "developer",
+      "event": "TASK_DONE",
+      "detail": "T2"
+    },
+    {
+      "ts": "2026-09-10T19:06:18",
+      "actor": "orchestrator",
+      "event": "STAGE",
+      "detail": "developer -> developer"
+    },
+    {
+      "ts": "2026-09-10T19:06:19",
+      "actor": "orchestrator",
+      "event": "TASK_STARTED",
+      "detail": "T3: List and filter expenses | files: ['src/app.py', 'src/store.py', 'tests/test_expenses_query.py']"
+    },
+    {
+      "ts": "2026-09-10T19:06:19",
+      "actor": "developer",
+      "event": "REQUEST_FILE",
+      "detail": "src/dates.py added to T3 allowed_files (grant 1/3) - reason: inclusive date-bound parsing is shared by list and totals"
+    },
+    {
+      "ts": "2026-09-10T19:06:19",
+      "actor": "developer",
+      "event": "TASK_DONE",
+      "detail": "T3"
+    },
+    {
+      "ts": "2026-09-10T19:06:19",
+      "actor": "orchestrator",
+      "event": "STAGE",
+      "detail": "developer -> developer"
+    },
+    {
+      "ts": "2026-09-10T19:06:19",
+      "actor": "orchestrator",
+      "event": "TASK_STARTED",
+      "detail": "T4: Totals per category | files: ['src/app.py', 'src/store.py', 'tests/test_totals.py']"
+    },
+    {
+      "ts": "2026-09-10T19:06:19",
+      "actor": "developer",
+      "event": "TASK_DONE",
+      "detail": "T4"
+    },
+    {
+      "ts": "2026-09-10T19:06:20",
+      "actor": "orchestrator",
+      "event": "STAGE",
+      "detail": "developer -> qa"
+    },
+    {
+      "ts": "2026-09-10T19:06:20",
+      "actor": "qa",
+      "event": "QA_LOOP",
+      "detail": "heal loop 1/3"
+    },
+    {
+      "ts": "2026-09-10T19:06:20",
+      "actor": "orchestrator",
+      "event": "STAGE",
+      "detail": "qa -> developer"
+    },
+    {
+      "ts": "2026-09-10T19:06:20",
+      "actor": "orchestrator",
+      "event": "TASK_STARTED",
+      "detail": "T3: List and filter expenses | files: ['src/app.py', 'src/store.py', 'tests/test_expenses_query.py']"
+    },
+    {
+      "ts": "2026-09-10T19:06:21",
+      "actor": "developer",
+      "event": "TASK_DONE",
+      "detail": "T3"
+    },
+    {
+      "ts": "2026-09-10T19:06:21",
+      "actor": "orchestrator",
+      "event": "STAGE",
+      "detail": "developer -> qa"
+    },
+    {
+      "ts": "2026-09-10T19:06:21",
+      "actor": "qa",
+      "event": "VERDICT",
+      "detail": "PASS - 19 passed, mutation caught, smoke test green"
+    },
+    {
+      "ts": "2026-09-10T19:06:21",
+      "actor": "orchestrator",
+      "event": "STAGE",
+      "detail": "qa -> release"
+    },
+    {
+      "ts": "2026-09-10T19:06:21",
+      "actor": "harness",
+      "event": "USAGE",
+      "detail": "2 model(s), 131760 billed tokens (measured from transcript)"
+    },
+    {
+      "ts": "2026-09-10T19:06:21",
+      "actor": "orchestrator",
+      "event": "PIPELINE_ENDED",
+      "detail": "done"
+    }
+  ],
+  "spec_approved_at": "2026-09-10T19:06:17",
+  "usage_source": "C:\\Personal Projects\\crunchflow\\examples\\expense-tracker\\sample-transcript.jsonl",
+  "finished": "2026-09-10T19:06:21"
+}

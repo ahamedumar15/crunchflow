@@ -9,7 +9,8 @@ Setup facts:
 - State helper: `CF = PY "${CLAUDE_PLUGIN_ROOT}/scripts/cf_state.py"`
 - Scripts to hand to agents: `${CLAUDE_PLUGIN_ROOT}/scripts/cf_state.py`, `${CLAUDE_PLUGIN_ROOT}/scripts/mutate.py`, `${CLAUDE_PLUGIN_ROOT}/scripts/dashboard.py`
 - Check `CF show --key mode` — in `quick` mode tell the Planner: max 3 tasks.
-- Record `CF metric <stage> --seconds <n> --model <model>` after each stage.
+- **Do not report your own metrics.** Timings come from the audit trail and token counts from the session transcript, automatically.
+- `CF set-stage` validates transitions and artefact preconditions: `developer` needs `docs/03-tasks.md`, `release` needs `docs/04-qa-report.md`. An error means the previous stage did not deliver — fix that rather than forcing past it.
 
 ## Steps — follow exactly
 
@@ -36,5 +37,6 @@ Setup facts:
 
 ## Rules
 
-- All state through `cf_state.py`; never write `src/` yourself — only the developer agent does, under the scope guard.
+- All state through `cf_state.py`; never write `src/` yourself — only the developer agent does, under the scope guard. This includes shell writes: the gate governs `Bash` too.
+- Never edit `docs/02-spec.md` after approval. It is hash-bound: changing it blocks every code write until a human re-approves (`CF verify-spec` shows the mismatch).
 - Report failures honestly: a red QA run that heals on loop 2 is a feature — show it.

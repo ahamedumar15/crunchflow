@@ -6,7 +6,8 @@ import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from helpers import cf, gate, decision, events
+from helpers import (TAMPERED_SPEC, bash_gate, cf, decision, events, gate,
+                     read_state, write_spec)
 
 
 class GateTest(unittest.TestCase):
@@ -19,8 +20,14 @@ class GateTest(unittest.TestCase):
 
     # -- plumbing ------------------------------------------------------------
 
+    def stage(self, name):
+        """Force a stage: these tests exercise the GATE, not the state machine
+        (transitions and preconditions have their own tests in test_cf_state)."""
+        cf(self.cwd, "set-stage", name, "--force")
+
     def approve(self):
-        cf(self.cwd, "set-stage", "awaiting_approval")
+        write_spec(self.cwd)
+        cf(self.cwd, "set-stage", "awaiting_approval", "--force")
         cf(self.cwd, "approve")
 
     def path(self, rel):
@@ -52,14 +59,14 @@ class GateTest(unittest.TestCase):
     def test_spec_frozen_during_developer_stage(self):
         cf(self.cwd, "init", "--idea", "x")
         self.approve()
-        cf(self.cwd, "set-stage", "developer")
+        self.stage("developer")
         r = gate(self.cwd, self.path("docs/02-spec.md"))
         self.assertEqual(decision(r), "deny")
         self.assertIn("frozen", r.stdout)
 
     def test_spec_editable_while_awaiting_approval(self):
         cf(self.cwd, "init", "--idea", "x")
-        cf(self.cwd, "set-stage", "awaiting_approval")
+        self.stage("awaiting_approval")
         r = gate(self.cwd, self.path("docs/02-spec.md"))
         self.assertEqual(decision(r), "allow")
 
@@ -77,21 +84,21 @@ class GateTest(unittest.TestCase):
     def test_qa_cannot_write_src(self):
         cf(self.cwd, "init", "--idea", "x")
         self.approve()
-        cf(self.cwd, "set-stage", "qa")
+        self.stage("qa")
         r = gate(self.cwd, self.path("src/app.py"))
         self.assertEqual(decision(r), "deny")
 
     def test_qa_cannot_touch_developer_tests(self):
         cf(self.cwd, "init", "--idea", "x")
         self.approve()
-        cf(self.cwd, "set-stage", "qa")
+        self.stage("qa")
         r = gate(self.cwd, self.path("tests/test_app.py"))
         self.assertEqual(decision(r), "deny")
 
     def test_qa_own_tests_allowed(self):
         cf(self.cwd, "init", "--idea", "x")
         self.approve()
-        cf(self.cwd, "set-stage", "qa")
+        self.stage("qa")
         r = gate(self.cwd, self.path("tests/qa/test_adversarial.py"))
         self.assertEqual(decision(r), "allow")
 
@@ -106,7 +113,7 @@ class GateTest(unittest.TestCase):
     def test_developer_allowed_file_passes(self):
         cf(self.cwd, "init", "--idea", "x")
         self.approve()
-        cf(self.cwd, "set-stage", "developer")
+        self.stage("developer")
         cf(self.cwd, "start-task", "--id", "T1", "--title", "t",
            "--files", "src/app.py,tests/test_app.py")
         r = gate(self.cwd, self.path("src/app.py"))
@@ -116,7 +123,7 @@ class GateTest(unittest.TestCase):
     def test_developer_out_of_scope_file_denied(self):
         cf(self.cwd, "init", "--idea", "x")
         self.approve()
-        cf(self.cwd, "set-stage", "developer")
+        self.stage("developer")
         cf(self.cwd, "start-task", "--id", "T1", "--title", "t", "--files", "src/app.py")
         r = gate(self.cwd, self.path("src/sneaky.py"))
         self.assertEqual(decision(r), "deny")
@@ -125,7 +132,7 @@ class GateTest(unittest.TestCase):
     def test_request_file_grant_unlocks_the_file(self):
         cf(self.cwd, "init", "--idea", "x")
         self.approve()
-        cf(self.cwd, "set-stage", "developer")
+        self.stage("developer")
         cf(self.cwd, "start-task", "--id", "T1", "--title", "t", "--files", "src/app.py")
         cf(self.cwd, "request-file", "src/util.py", "--reason", "shared helper")
         r = gate(self.cwd, self.path("src/util.py"))
@@ -161,7 +168,7 @@ class GateTest(unittest.TestCase):
         """A case variant of an allowed file is the same file and must be allowed."""
         cf(self.cwd, "init", "--idea", "x")
         self.approve()
-        cf(self.cwd, "set-stage", "developer")
+        self.stage("developer")
         cf(self.cwd, "start-task", "--id", "T1", "--title", "t", "--files", "src/app.py")
         r = gate(self.cwd, self.path("SRC/App.py"))
         self.assertEqual(decision(r), "allow")
@@ -185,6 +192,147 @@ class GateTest(unittest.TestCase):
             {"tool_name": "Write", "tool_input": {}, "cwd": self.cwd}))
         self.assertEqual(r.returncode, 0)
         self.assertEqual(decision(r), "allow")
+
+
+    # -- rule 2 hardened: the spec freezes at APPROVAL, not at build start ----
+
+    def test_spec_frozen_the_moment_it_is_approved(self):
+        """The gap this closes: the stage is 'planner' straight after approval,
+        so a stage-based freeze left the approved spec writable."""
+        cf(self.cwd, "init", "--idea", "x")
+        self.approve()
+        self.assertEqual(read_state(self.cwd)["stage"], "planner")
+        r = gate(self.cwd, self.path("docs/02-spec.md"))
+        self.assertEqual(decision(r), "deny")
+        self.assertIn("approved these exact bytes", r.stdout)
+
+    def test_planner_may_still_write_the_tasks_file(self):
+        """Tasks are authored AFTER approval - freezing them too would deadlock."""
+        cf(self.cwd, "init", "--idea", "x")
+        self.approve()
+        r = gate(self.cwd, self.path("docs/03-tasks.md"))
+        self.assertEqual(decision(r), "allow")
+
+    # -- rule 3b: the approval is bound to the spec's bytes ------------------
+
+    def start_build(self):
+        cf(self.cwd, "init", "--idea", "x")
+        self.approve()
+        self.stage("developer")
+        cf(self.cwd, "start-task", "--id", "T1", "--title", "t", "--files", "src/app.py")
+
+    def test_tampered_spec_blocks_src_writes(self):
+        self.start_build()
+        self.assertEqual(decision(gate(self.cwd, self.path("src/app.py"))), "allow")
+        write_spec(self.cwd, TAMPERED_SPEC)
+        r = gate(self.cwd, self.path("src/app.py"))
+        self.assertEqual(decision(r), "deny")
+        self.assertIn("changed after it was approved", r.stdout)
+
+    def test_restoring_the_approved_bytes_unblocks_the_build(self):
+        self.start_build()
+        write_spec(self.cwd, TAMPERED_SPEC)
+        self.assertEqual(decision(gate(self.cwd, self.path("src/app.py"))), "deny")
+        write_spec(self.cwd)  # byte-identical to what the human approved
+        self.assertEqual(decision(gate(self.cwd, self.path("src/app.py"))), "allow")
+
+    def test_missing_spec_blocks_the_build(self):
+        self.start_build()
+        os.remove(self.path("docs/02-spec.md"))
+        r = gate(self.cwd, self.path("src/app.py"))
+        self.assertEqual(decision(r), "deny")
+        self.assertIn("file is missing", r.stdout)
+
+    def test_tampered_spec_also_blocks_qa_tests(self):
+        cf(self.cwd, "init", "--idea", "x")
+        self.approve()
+        self.stage("qa")
+        self.assertEqual(
+            decision(gate(self.cwd, self.path("tests/qa/test_ac.py"))), "allow")
+        write_spec(self.cwd, TAMPERED_SPEC)
+        self.assertEqual(
+            decision(gate(self.cwd, self.path("tests/qa/test_ac.py"))), "deny")
+
+    # -- Bash writes go through the very same rules ---------------------------
+
+    def test_bash_redirect_into_src_is_denied(self):
+        cf(self.cwd, "init", "--idea", "x")  # active, unapproved
+        r = bash_gate(self.cwd, 'echo "just ship it" > src/app.py')
+        self.assertEqual(decision(r), "deny")
+        self.assertIn("src/app.py", r.stdout)
+        self.assertIn("BLOCKED", events(self.cwd))
+
+    def test_qa_cannot_shell_its_way_into_src(self):
+        """The examiner has a shell. It still cannot touch the exam."""
+        cf(self.cwd, "init", "--idea", "x")
+        self.approve()
+        self.stage("qa")
+        commands = [
+            'echo pass > src/app.py',
+            'cp /tmp/fixed.py src/app.py',
+            "sed -i 's/False/True/' src/app.py",
+            '''python -c "open('src/app.py','w').write('pass')"''',
+            'tee src/app.py',
+            'rm src/app.py',
+            'cat fixed.py | tee -a src/app.py',
+        ]
+        for command in commands:
+            r = bash_gate(self.cwd, command)
+            self.assertEqual(decision(r), "deny", "QA got through with: %s" % command)
+
+    def test_bash_write_to_an_in_scope_file_is_allowed(self):
+        self.start_build()
+        r = bash_gate(self.cwd, 'printf "x" >> src/app.py')
+        self.assertEqual(decision(r), "allow")
+
+    def test_bash_write_outside_task_scope_is_denied(self):
+        self.start_build()
+        r = bash_gate(self.cwd, "sed -i s/a/b/ src/other.py")
+        self.assertEqual(decision(r), "deny")
+
+    def test_bash_cannot_write_the_state_file(self):
+        cf(self.cwd, "init", "--idea", "x")
+        r = bash_gate(self.cwd, 'echo "{}" > .crunchflow/state.json')
+        self.assertEqual(decision(r), "deny")
+
+    def test_ordinary_bash_commands_are_not_blocked(self):
+        """No false positives: reading, testing and reporting stay free."""
+        cf(self.cwd, "init", "--idea", "x")
+        self.approve()
+        self.stage("qa")
+        commands = [
+            "python -m unittest discover -s tests -v",
+            "cat docs/02-spec.md",
+            "grep -rn FR- docs/",
+            "python -m pytest tests/ > /tmp/results.txt",
+            "ls -la src/",
+            "python scripts/cf_state.py request-file src/x.py --reason y",
+            "python scripts/mutate.py sabotage",
+            "cd build && make test",
+        ]
+        for command in commands:
+            r = bash_gate(self.cwd, command)
+            self.assertEqual(decision(r), "allow", "false positive on: %s" % command)
+
+    # -- audit trail + telemetry plumbing ------------------------------------
+
+    def test_audit_trail_is_an_append_only_jsonl_file(self):
+        cf(self.cwd, "init", "--idea", "x")
+        gate(self.cwd, self.path("src/app.py"))
+        trail = os.path.join(self.cwd, ".crunchflow", "audit.jsonl")
+        self.assertTrue(os.path.exists(trail))
+        with open(trail, encoding="utf-8") as f:
+            entries = [json.loads(ln) for ln in f if ln.strip()]
+        self.assertTrue(any(e["event"] == "BLOCKED" for e in entries))
+        self.assertTrue(all({"ts", "actor", "event"} <= set(e) for e in entries))
+
+    def test_gate_records_the_transcript_path_for_real_telemetry(self):
+        cf(self.cwd, "init", "--idea", "x")
+        gate(self.cwd, self.path("README.md"), transcript="/tmp/session-abc.jsonl")
+        pointer = os.path.join(self.cwd, ".crunchflow", "transcript.path")
+        self.assertTrue(os.path.exists(pointer))
+        with open(pointer, encoding="utf-8") as f:
+            self.assertEqual(f.read().strip(), "/tmp/session-abc.jsonl")
 
 
 if __name__ == "__main__":

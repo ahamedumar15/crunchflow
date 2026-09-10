@@ -1,6 +1,7 @@
 """mutate.py — sabotage/restore round-trip and its guard rails."""
 import json
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -76,6 +77,56 @@ class MutateTest(unittest.TestCase):
         os.makedirs(empty)
         r = mutate(self.cwd, "sabotage", "--dir", "empty", check=False)
         self.assertNotEqual(r.returncode, 0)
+
+
+    # -- crash safety and backup naming --------------------------------------
+
+    def record(self):
+        with open(os.path.join(self.cwd, ".crunchflow", "mutation.json"),
+                  encoding="utf-8") as f:
+            return json.load(f)
+
+    def test_record_is_marked_applied_once_the_file_is_written(self):
+        mutate(self.cwd, "sabotage", "--seed", "7")
+        self.assertTrue(self.record()["applied"])
+
+    def test_backup_name_is_unique_per_path_not_per_basename(self):
+        """Two files called app.py must not share one backup slot."""
+        nested = os.path.join(self.cwd, "src", "core")
+        os.makedirs(nested)
+        with open(os.path.join(nested, "app.py"), "w", encoding="utf-8") as f:
+            f.write(SOURCE)
+        mutate(self.cwd, "sabotage", "--seed", "7")
+        backup = self.record()["backup"]
+        self.assertIn("src__", backup)
+        self.assertTrue(os.path.exists(os.path.join(self.cwd, backup)))
+
+    def test_a_pending_record_is_restorable(self):
+        """The interrupted-sabotage case: the record exists, the write may not
+        have landed. Restore must still put the pristine file back."""
+        backups = os.path.join(self.cwd, ".crunchflow", "backups")
+        os.makedirs(backups)
+        shutil.copy2(self.target, os.path.join(backups, "src__app.py.bak"))
+        with open(self.target, "w", encoding="utf-8") as f:
+            f.write(SOURCE.replace("<=", ">"))       # a half-applied sabotage
+        os.makedirs(os.path.join(self.cwd, ".crunchflow"), exist_ok=True)
+        with open(os.path.join(self.cwd, ".crunchflow", "mutation.json"),
+                  "w", encoding="utf-8") as f:
+            json.dump({"file": "src/app.py", "backup": ".crunchflow/backups/src__app.py.bak",
+                       "line": 2, "original": "", "mutated": "",
+                       "mutation": "interrupted", "applied": False}, f)
+        r = mutate(self.cwd, "status")
+        self.assertIn("PENDING", r.stdout)
+        r = mutate(self.cwd, "restore")
+        self.assertIn("pending", r.stdout)
+        self.assertEqual(self.read_target(), SOURCE)
+
+    def test_restore_reports_a_vanished_backup(self):
+        mutate(self.cwd, "sabotage", "--seed", "7")
+        os.remove(os.path.join(self.cwd, self.record()["backup"]))
+        r = mutate(self.cwd, "restore", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("restore by hand", r.stderr)
 
 
 if __name__ == "__main__":

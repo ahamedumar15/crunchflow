@@ -1,276 +1,424 @@
 #!/usr/bin/env python3
 """CrunchFlow governance gate — PreToolUse hook.
 
-The deterministic referee. Claude Code calls this before EVERY Write/Edit/
-MultiEdit/NotebookEdit. It reads .crunchflow/state.json and decides
-ALLOW or DENY. Plain Python: it cannot be persuaded, prompted, or tricked.
+The deterministic referee. Claude Code calls this before every Write/Edit/
+MultiEdit/NotebookEdit **and before every Bash command**. It reads
+.crunchflow/state.json and decides ALLOW or DENY. Plain Python: it cannot be
+persuaded, prompted, or tricked.
 
-Rules (top-down):
+Rules (top-down, one implementation shared by the file tools and Bash):
   0. .crunchflow/** is written only via cf_state.py           -> DENY
   1. No pipeline active: src/tests edits allowed but LOGGED   -> ALLOW (escape hatch)
-  2. Spec/tasks docs are frozen once building starts          -> DENY
+  2. docs/02-spec.md is frozen the moment a human approves it;
+     docs/03-tasks.md is frozen once building starts           -> DENY
   3. No src/ writes before the human approved the spec        -> DENY
+  3b. Approved spec changed on disk (sha256 mismatch)          -> DENY code writes
   4. src/ writes only happen in the developer stage           -> DENY
   5. Developer: only the current task's allowed_files         -> DENY out of scope
   6. QA: never writes src/, own tests go in tests/qa/ only    -> DENY
   7. Everything else                                          -> ALLOW (+ audit log)
 
-Audit writes go through .crunchflow/state.lock — the same lock cf_state.py
-uses — so parallel agents cannot erase each other's trail. Locking is
-best-effort here: it may delay an audit entry, never a gate decision.
+**Bash is governed too.** The gate extracts the write *targets* of a shell
+command (redirects, tee, sed -i, cp/mv, rm, dd of=, patch, git apply/checkout,
+inline `python -c` that opens a file for writing) and runs each one through the
+same rules. This is defence in depth, not a proof: a shell is an open-ended
+language and `cd elsewhere && ...` moves the goalposts. What it does buy is
+that the obvious bypass — `echo "fixed" > src/app.py` from an agent that is
+not allowed to write src/app.py — is now denied by the same referee, so QA no
+longer has a back door to the code it is grading.
+
+Audit entries append to .crunchflow/audit.jsonl (append-only, never truncated,
+no lock needed: O_APPEND + one write). The gate keeps its own copy of that
+8-line appender rather than importing scripts/cf_common.py on purpose — an
+import error in the referee would fail the whole governance layer open.
 
 Exit contract: JSON permissionDecision on stdout, exit 0.
 """
 import datetime
+import hashlib
 import json
 import os
+import re
+import shlex
 import sys
-import time
 
-MAX_AUDIT = 500
-LOCK_TIMEOUT = 2.0   # audit is best-effort; never stall a gate decision
-LOCK_STALE = 30.0    # a lock file older than this belongs to a dead process
+ALLOW, DENY = "allow", "deny"
+SPEC_DOC = "docs/02-spec.md"
+TASKS_DOC = "docs/03-tasks.md"
 
 
 def now():
     return datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
 
 
-def lock_path_for(state_path):
-    return os.path.join(os.path.dirname(state_path), "state.lock")
-
-
-def acquire_lock(lock_path, timeout):
-    """Portable exclusive lock: atomic O_CREAT|O_EXCL, retry until timeout."""
-    deadline = time.time() + timeout
-    while True:
+def append_audit(cwd, event, detail, actor="hook"):
+    """One line, appended. Deliberately duplicated from scripts/cf_common.py."""
+    path = os.path.join(cwd, ".crunchflow", "audit.jsonl")
+    entry = {"ts": now(), "actor": actor, "event": event, "detail": detail}
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        line = (json.dumps(entry, ensure_ascii=False) + "\n").encode("utf-8")
+        fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY)
         try:
-            fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            try:
-                os.write(fd, str(os.getpid()).encode())
-            finally:
-                os.close(fd)
-            return True
-        except FileExistsError:
-            try:
-                if time.time() - os.path.getmtime(lock_path) > LOCK_STALE:
-                    os.unlink(lock_path)
-                    continue
-            except OSError:
-                pass
-            if time.time() >= deadline:
-                return False
-            time.sleep(0.05)
-        except OSError:
-            return False
-
-
-def release_lock(lock_path):
-    try:
-        os.unlink(lock_path)
+            os.write(fd, line)
+        finally:
+            os.close(fd)
     except OSError:
-        pass
+        pass  # never let an audit failure change a gate decision
 
 
-def load_state(path):
+def load_state(cwd):
     try:
-        with open(path, "r", encoding="utf-8") as f:
+        with open(os.path.join(cwd, ".crunchflow", "state.json"), "r", encoding="utf-8") as f:
             return json.load(f)
     except (OSError, ValueError):
         return None
 
 
-def save_state(path, state):
+def spec_digest(cwd):
     try:
-        tmp = path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(state, f, indent=2)
-        for _ in range(5):
-            try:
-                os.replace(tmp, path)
-                return
-            except PermissionError:  # Windows: a reader briefly holds the file
-                time.sleep(0.05)
-        os.replace(tmp, path)
+        with open(os.path.join(cwd, *SPEC_DOC.split("/")), "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
     except OSError:
-        pass  # never let audit failure break the gate decision
+        return None
 
 
-def audit(state_path, state, event, detail):
-    """Append under the state lock, re-reading first so concurrent writers
-    don't erase each other. Skipped silently if the lock can't be had."""
-    if state is None:
+def record_transcript(cwd, payload):
+    """Remember where the harness is writing the transcript.
+
+    `cf_state.py usage` reads it later to report REAL token counts instead of
+    numbers a model estimated about itself. Written only when it changes.
+    """
+    path = payload.get("transcript_path")
+    if not path:
         return
-    lock = lock_path_for(state_path)
-    if not acquire_lock(lock, LOCK_TIMEOUT):
-        return
+    pointer = os.path.join(cwd, ".crunchflow", "transcript.path")
     try:
-        fresh = load_state(state_path)
-        if fresh is None:
-            return
-        fresh.setdefault("audit", []).append(
-            {"ts": now(), "actor": "hook", "event": event, "detail": detail}
-        )
-        fresh["audit"] = fresh["audit"][-MAX_AUDIT:]
-        save_state(state_path, fresh)
-    finally:
-        release_lock(lock)
+        if os.path.exists(pointer):
+            with open(pointer, "r", encoding="utf-8") as f:
+                if f.read().strip() == path:
+                    return
+        with open(pointer, "w", encoding="utf-8") as f:
+            f.write(path)
+    except OSError:
+        pass
 
 
 def decide(decision, reason=""):
-    print(
-        json.dumps(
-            {
-                "hookSpecificOutput": {
-                    "hookEventName": "PreToolUse",
-                    "permissionDecision": decision,
-                    "permissionDecisionReason": reason,
-                }
-            }
-        )
-    )
+    print(json.dumps({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": decision,
+        "permissionDecisionReason": reason,
+    }}))
     sys.exit(0)
 
 
 def allow():
-    sys.exit(0)  # empty output = defer to normal permission flow
+    sys.exit(0)  # empty output = defer to the normal permission flow
 
 
 def deny(reason):
-    decide("deny", "CrunchFlow gate: " + reason)
+    decide(DENY, "CrunchFlow gate: " + reason)
+
+
+def to_rel(file_path, cwd):
+    """(rel, ck) for a path inside the project, else None.
+
+    ck is the case-folded comparison key. On a case-insensitive filesystem
+    (Windows) SRC/app.py, Src/App.py and src/app.py are the SAME file, so every
+    rule must classify them identically - otherwise the governance layer is
+    bypassed just by varying case. os.path.normcase lowercases (and folds path separators)
+    on Windows and is a no-op on POSIX, where SRC/ genuinely is a different
+    directory, so this stays correct on both. rel keeps the original case for
+    human-readable audit and deny messages.
+    """
+    if not file_path:
+        return None
+    try:
+        rel = os.path.relpath(os.path.abspath(file_path), os.path.abspath(cwd))
+    except ValueError:
+        return None  # Windows: different drive than cwd - not ours to govern
+    rel = rel.replace("\\", "/")
+    if rel.startswith(".."):
+        return None  # outside this project - not ours to govern
+    return rel, os.path.normcase(rel).replace("\\", "/")
+
+
+def evaluate(ck, rel, tool, state, cwd):
+    """The rules. Returns (decision, reason, audit_event, audit_detail).
+
+    Single implementation, used by both the file tools and the Bash targets:
+    two copies of a rule set is two rule sets.
+    """
+    in_src = ck.startswith("src/") or ck == "src"
+    in_tests = ck.startswith("tests/")
+    in_qa_tests = ck.startswith("tests/qa/")
+    is_spec = ck == SPEC_DOC
+    is_tasks = ck == TASKS_DOC
+    governed = in_src or in_tests or is_spec or is_tasks
+
+    # Rule 0 - the state file has exactly one writer: cf_state.py.
+    if ck.startswith(".crunchflow/") or ck == ".crunchflow":
+        return (DENY,
+                "CrunchFlow state is written only through cf_state.py. Direct edits "
+                "to .crunchflow/ are not allowed.", None, None)
+
+    # Rule 1 - escape hatch: outside a pipeline everything is allowed, but code
+    # edits leave a trace. Governance is scoped, not oppressive.
+    if not (state and state.get("pipeline_active")):
+        if governed:
+            return (ALLOW, "", "ESCAPE_HATCH",
+                    "%s %s allowed outside pipeline (logged)" % (tool, rel))
+        return (ALLOW, "", None, None)
+
+    stage = state.get("stage", "idle")
+    approved = bool(state.get("spec_approved"))
+
+    # Rule 2 - nobody rewrites the spec or tasks to match the code. The spec
+    # freezes at approval, not at build start: a human approved those bytes.
+    if is_spec and (approved or stage in ("developer", "qa", "release")):
+        why = ("a human approved these exact bytes" if approved
+               else "the build has started")
+        return (DENY,
+                "%s is frozen (%s). Code conforms to the spec, never the reverse. "
+                "To change it, a human must re-approve: the gate compares the file "
+                "against the approved sha256 on every code write." % (rel, why),
+                "BLOCKED", "%s %s frozen (approved=%s, stage=%s)" % (tool, rel, approved, stage))
+    if is_tasks and stage in ("developer", "qa", "release"):
+        return (DENY,
+                "%s is frozen during the %s stage. The tasks were derived from an "
+                "approved spec; code must match them, not the other way around."
+                % (rel, stage),
+                "BLOCKED", "%s %s frozen during %s" % (tool, rel, stage))
+
+    # Rule 3 - the human gate is real.
+    if in_src and not approved:
+        return (DENY,
+                "No approved spec. Run /crunch to produce docs/02-spec.md, have a "
+                "human review it, then /crunch-approve. Until then src/ is read-only.",
+                "BLOCKED", "%s %s - no approved spec" % (tool, rel))
+
+    # Rule 3b - the approval is bound to the spec's bytes, not to a boolean.
+    if (in_src or in_tests) and approved and state.get("spec_sha256"):
+        current = spec_digest(cwd)
+        if current != state.get("spec_sha256"):
+            return (DENY,
+                    "%s changed after it was approved (%s). Every code write is "
+                    "blocked until the approved bytes are restored or a human "
+                    "re-approves. Run: cf_state.py verify-spec"
+                    % (SPEC_DOC, "file is missing" if current is None else "sha256 mismatch"),
+                    "BLOCKED", "%s %s - approved spec no longer matches" % (tool, rel))
+
+    # Rule 6 - QA is an examiner, not a repairman.
+    if stage == "qa":
+        if in_src:
+            return (DENY,
+                    "QA cannot write src/. An examiner who can fix the exam is not an "
+                    "examiner. Report the failure in docs/04-qa-report.md instead.",
+                    "BLOCKED", "%s %s - QA may not edit code" % (tool, rel))
+        if in_tests and not in_qa_tests:
+            return (DENY,
+                    "QA writes its OWN tests under tests/qa/ only - never the "
+                    "developer's tests.",
+                    "BLOCKED", "%s %s - QA tests live in tests/qa/" % (tool, rel))
+        if in_qa_tests:
+            return (ALLOW, "", "ALLOWED", "%s %s (qa)" % (tool, rel))
+        return (ALLOW, "", None, None)
+
+    # Rule 4 - src/ is only ever written during the developer stage.
+    if in_src and stage != "developer":
+        return (DENY,
+                "src/ is only written during the developer stage (current stage: %s)."
+                % stage,
+                "BLOCKED",
+                "%s %s - src writes only in developer stage (now: %s)" % (tool, rel, stage))
+
+    # Rule 5 - the scope guard: only the current task's files.
+    if stage == "developer" and (in_src or in_tests):
+        task = state.get("current_task") or {}
+        raw_allowed = [a.replace("\\", "/").lstrip("./")
+                       for a in (task.get("allowed_files") or [])]
+        allowed = {os.path.normcase(a).replace("\\", "/") for a in raw_allowed}
+        if ck not in allowed:
+            return (DENY,
+                    "'%s' is not in task %s's allowed files: %s. If you genuinely need "
+                    "it, run: python <plugin>/scripts/cf_state.py request-file %s "
+                    "--reason \"...\" (the extension is logged in the audit trail)."
+                    % (rel, task.get("id", "?"), sorted(raw_allowed), rel),
+                    "BLOCKED",
+                    "%s %s - outside task %s scope %s"
+                    % (tool, rel, task.get("id", "?"), sorted(raw_allowed)))
+        return (ALLOW, "", "ALLOWED", "%s %s (task %s)" % (tool, rel, task.get("id", "?")))
+
+    # Rule 7 - default: allow; code-adjacent writes still leave a trace.
+    if governed:
+        return (ALLOW, "", "ALLOWED", "%s %s (stage %s)" % (tool, rel, stage))
+    return (ALLOW, "", None, None)
+
+
+# --- Bash governance -------------------------------------------------------
+# A shell is an open-ended language, so this is a denylist of the constructs
+# that actually write files, not a proof of containment. Every target found
+# here goes through evaluate() - the same rules as a Write.
+
+REDIRECT_RE = re.compile(r"""(?:^|[\s;&|(])(?:\d*|&)>>?\|?\s*("[^"]*"|'[^']*'|[^\s;&|<>()]+)""")
+GOVERNED_RE = re.compile(r"""(?<![\w./-])((?:\./)?(?:src|tests|docs|\.crunchflow)/[^\s'";|&<>()\]},]*)""")
+WRITEISH_RE = re.compile(
+    r"""open\s*\(|write_text|writelines|\.write\s*\(|shutil\.(?:copy|move)|"""
+    r"""os\.(?:remove|unlink|rename|replace)|writeFile|unlink|>>?"""
+)
+REDIRECT_TOKEN_RE = re.compile(r"""\d*>>?\|?|&>>?|<{1,3}""")
+
+ALL_ARG_WRITERS = {"tee", "rm", "unlink", "shred", "touch", "truncate", "patch"}
+LAST_ARG_WRITERS = {"cp", "mv", "install", "rsync", "ln"}
+INLINE_CODE = {"python", "python3", "py", "node", "perl", "ruby", "php", "sh", "bash", "zsh"}
+GIT_WRITERS = {"apply", "checkout", "restore", "clean", "stash", "mv", "rm"}
+WRAPPERS = {"env", "sudo", "nohup", "time", "command", "xargs", "nice", "then", "do", "else"}
+
+
+def _unquote(token):
+    if len(token) >= 2 and token[0] == token[-1] and token[0] in "\"'":
+        return token[1:-1]
+    return token
+
+
+def _segments(command):
+    return [s for s in re.split(r"\|\||&&|[;|\n]", command or "") if s.strip()]
+
+
+def _tokens(segment):
+    try:
+        raw = shlex.split(segment, posix=True)
+    except ValueError:
+        raw = segment.split()
+    out, skip = [], False
+    for token in raw:
+        if skip:
+            skip = False
+            continue
+        if REDIRECT_TOKEN_RE.fullmatch(token):
+            skip = True          # the next token is the redirect target
+            continue
+        if token.startswith((">", "<")):
+            continue
+        out.append(token)
+    return out
+
+
+def _argv(tokens):
+    """(argv0, args) with leading VAR=val assignments and wrappers stripped."""
+    i = 0
+    while i < len(tokens):
+        token = tokens[i]
+        if token in WRAPPERS or ("=" in token and not token.startswith("-")):
+            i += 1
+            continue
+        break
+    if i >= len(tokens):
+        return "", []
+    argv0 = os.path.basename(tokens[i]).lower()
+    if argv0.endswith(".exe"):
+        argv0 = argv0[:-4]
+    return argv0, tokens[i + 1:]
+
+
+def bash_write_targets(command):
+    """[(path, construct)] - the files this shell command would write."""
+    targets = []
+
+    def add(path, construct):
+        path = _unquote((path or "").strip())
+        if not path or path.startswith(("&", "/dev/", "$")):
+            return
+        targets.append((path, construct))
+
+    for segment in _segments(command):
+        for match in REDIRECT_RE.finditer(segment):
+            add(match.group(1), "redirect")
+
+        tokens = _tokens(segment)
+        argv0, args = _argv(tokens)
+        if not argv0:
+            continue
+        plain = [a for a in args if not a.startswith("-")]
+
+        if argv0 in ALL_ARG_WRITERS:
+            for a in plain:
+                add(a, argv0)
+        elif argv0 in LAST_ARG_WRITERS and plain:
+            add(plain[-1], argv0)
+        elif argv0 == "sed" and any(a == "--in-place" or re.fullmatch(r"-i.*", a) for a in args):
+            for a in plain[1:] or plain:   # first plain arg is the sed script
+                add(a, "sed -i")
+        elif argv0 == "dd":
+            for a in args:
+                if a.startswith("of="):
+                    add(a[3:], "dd")
+        elif argv0 == "git" and plain and plain[0] in GIT_WRITERS:
+            for a in plain[1:]:
+                add(a, "git " + plain[0])
+        elif argv0 in INLINE_CODE and any(a in ("-c", "-e") for a in args):
+            if WRITEISH_RE.search(segment):
+                for match in GOVERNED_RE.finditer(segment):
+                    add(match.group(1), argv0 + " -c")
+
+    seen, unique = set(), []
+    for path, construct in targets:
+        key = os.path.normcase(path)
+        if key not in seen:
+            seen.add(key)
+            unique.append((path, construct))
+    return unique
 
 
 def main():
     try:
         # Read raw bytes and decode as utf-8-sig so a UTF-8 BOM (e.g. from a
-        # PowerShell pipe) is stripped regardless of the OS locale — decoding
+        # PowerShell pipe) is stripped regardless of the OS locale - decoding
         # with the platform default (cp1252 on Windows) would mangle it and
         # fail the gate open. UnicodeDecodeError is a ValueError, so bad bytes
-        # still fall through to allow() — a decode error is never a reason to
-        # block a write the gate can't even parse.
+        # still fall through to allow() - a decode error is never a reason to
+        # block a write the gate cannot even parse.
         data = json.loads(sys.stdin.buffer.read().decode("utf-8-sig"))
     except ValueError:
         allow()
 
     tool = data.get("tool_name", "")
     tool_input = data.get("tool_input") or {}
-    file_path = tool_input.get("file_path") or tool_input.get("notebook_path") or ""
-    if not file_path:
-        allow()
-
     cwd = data.get("cwd") or os.getcwd()
-    try:
-        rel = os.path.relpath(os.path.abspath(file_path), os.path.abspath(cwd))
-    except ValueError:
-        allow()  # Windows: different drive than cwd — not ours to govern
-    rel = rel.replace("\\", "/")
-    if rel.startswith(".."):
-        allow()  # outside this project — not ours to govern
+    state = load_state(cwd)
+    if state and state.get("pipeline_active"):
+        record_transcript(cwd, data)
 
-    # ck: case-folded comparison key. On a case-insensitive filesystem
-    # (Windows) SRC/app.py, Src/App.py and src/app.py are the SAME file, so
-    # every rule below must classify them identically — otherwise the whole
-    # governance layer is bypassed just by varying case. os.path.normcase
-    # lowercases (and \-folds) on Windows and is a no-op on POSIX, where SRC/
-    # genuinely is a different directory, so this stays correct on both.
-    # rel (original case) is kept for human-readable audit/deny messages.
-    ck = os.path.normcase(rel).replace("\\", "/")
-
-    in_src = ck.startswith("src/") or ck == "src"
-    in_tests = ck.startswith("tests/")
-    in_qa_tests = ck.startswith("tests/qa/")
-    protected_doc = ck in ("docs/02-spec.md", "docs/03-tasks.md")
-
-    # Rule 0 — the state file has exactly one writer: cf_state.py.
-    if ck.startswith(".crunchflow/") or ck == ".crunchflow":
-        deny(
-            "CrunchFlow state is written only through cf_state.py. "
-            "Direct edits to .crunchflow/ are not allowed."
-        )
-
-    state_path = os.path.join(cwd, ".crunchflow", "state.json")
-    state = load_state(state_path)
-    active = bool(state and state.get("pipeline_active"))
-
-    # Rule 1 — escape hatch: outside a pipeline everything is allowed, but
-    # code edits leave a trace. Governance is scoped, not oppressive.
-    if not active:
-        if in_src or in_tests or protected_doc:
-            audit(
-                state_path,
-                state,
-                "ESCAPE_HATCH",
-                "%s %s allowed outside pipeline (logged)" % (tool, rel),
-            )
+    if tool == "Bash":
+        command = tool_input.get("command") or ""
+        for raw_path, construct in bash_write_targets(command):
+            resolved = to_rel(raw_path, cwd)
+            if resolved is None:
+                continue
+            rel, ck = resolved
+            actor = "hook(bash:%s)" % construct
+            decision, reason, event, detail = evaluate(ck, rel, "Bash", state, cwd)
+            if decision == DENY:
+                append_audit(cwd, event or "BLOCKED",
+                             detail or ("Bash %s %s" % (construct, rel)), actor)
+                deny("this shell command writes '%s' (via %s), and %s"
+                     % (rel, construct, reason[0].lower() + reason[1:] if reason else "it is out of scope"))
+            if event:
+                append_audit(cwd, event, detail, actor)
         allow()
 
-    stage = state.get("stage", "idle")
-    approved = bool(state.get("spec_approved"))
-
-    # Rule 2 — nobody rewrites the spec or tasks to match the code.
-    if protected_doc and stage in ("developer", "qa", "release"):
-        audit(state_path, state, "BLOCKED", "%s %s frozen during %s" % (tool, rel, stage))
-        deny(
-            "%s is frozen during the %s stage. The spec/tasks were approved by a "
-            "human; code must match them, not the other way around." % (rel, stage)
-        )
-
-    # Rule 3 — the human gate is real.
-    if in_src and not approved:
-        audit(state_path, state, "BLOCKED", "%s %s — no approved spec" % (tool, rel))
-        deny(
-            "No approved spec. Run /crunch to produce docs/02-spec.md, have a human "
-            "review it, then /crunch-approve. Until then src/ is read-only."
-        )
-
-    # Rule 6 — QA is an examiner, not a repairman.
-    if stage == "qa":
-        if in_src:
-            audit(state_path, state, "BLOCKED", "%s %s — QA may not edit code" % (tool, rel))
-            deny(
-                "QA cannot edit src/. An examiner who can fix the exam is not an "
-                "examiner. Report the failure in docs/04-qa-report.md instead."
-            )
-        if in_tests and not in_qa_tests:
-            audit(state_path, state, "BLOCKED", "%s %s — QA tests live in tests/qa/" % (tool, rel))
-            deny("QA writes its OWN tests under tests/qa/ only — never the developer's tests.")
-        if in_qa_tests:
-            audit(state_path, state, "ALLOWED", "%s %s (qa)" % (tool, rel))
+    file_path = tool_input.get("file_path") or tool_input.get("notebook_path") or ""
+    resolved = to_rel(file_path, cwd)
+    if resolved is None:
         allow()
+    rel, ck = resolved
 
-    # Rule 4 — src/ is only ever written during the developer stage.
-    if in_src and stage != "developer":
-        audit(state_path, state, "BLOCKED", "%s %s — src writes only in developer stage (now: %s)" % (tool, rel, stage))
-        deny("src/ is only written during the developer stage (current stage: %s)." % stage)
-
-    # Rule 5 — the scope guard: only the current task's files.
-    if stage == "developer" and (in_src or in_tests):
-        task = state.get("current_task") or {}
-        raw_allowed = [
-            a.replace("\\", "/").lstrip("./") for a in (task.get("allowed_files") or [])
-        ]
-        # Fold the allowed set the same way as ck, so a correctly-scoped write
-        # is matched regardless of case on Windows (and stays exact on POSIX).
-        allowed = {os.path.normcase(a).replace("\\", "/") for a in raw_allowed}
-        if ck not in allowed:
-            audit(
-                state_path,
-                state,
-                "BLOCKED",
-                "%s %s — outside task %s scope %s" % (tool, rel, task.get("id", "?"), sorted(raw_allowed)),
-            )
-            deny(
-                "'%s' is not in task %s's allowed files: %s. If you genuinely need it, "
-                "run: python <plugin>/scripts/cf_state.py request-file %s --reason \"...\" "
-                "(the extension is logged in the audit trail)."
-                % (rel, task.get("id", "?"), sorted(raw_allowed), rel)
-            )
-        audit(state_path, state, "ALLOWED", "%s %s (task %s)" % (tool, rel, task.get("id", "?")))
-        allow()
-
-    # Rule 7 — default: allow; code-adjacent writes still leave a trace.
-    if in_src or in_tests or protected_doc:
-        audit(state_path, state, "ALLOWED", "%s %s (stage %s)" % (tool, rel, stage))
+    decision, reason, event, detail = evaluate(ck, rel, tool, state, cwd)
+    if event:
+        append_audit(cwd, event, detail)
+    if decision == DENY:
+        deny(reason)
     allow()
 
 
