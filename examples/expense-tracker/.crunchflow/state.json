@@ -55,7 +55,7 @@
     }
   ],
   "qa_loops": 1,
-  "started": "2026-09-10T19:06:16",
+  "started": "2026-09-10T19:32:11",
   "usage": {
     "claude-haiku-4-5": {
       "messages": 12,
@@ -74,205 +74,205 @@
   },
   "audit": [
     {
-      "ts": "2026-09-10T19:06:16",
+      "ts": "2026-09-10T19:32:11",
       "actor": "orchestrator",
       "event": "PIPELINE_STARTED",
       "detail": "full mode: expense tracker API"
     },
     {
-      "ts": "2026-09-10T19:06:16",
+      "ts": "2026-09-10T19:32:11",
       "actor": "orchestrator",
       "event": "STAGE",
       "detail": "idle -> analyst"
     },
     {
-      "ts": "2026-09-10T19:06:16",
+      "ts": "2026-09-10T19:32:11",
       "actor": "human",
       "event": "REQUIREMENTS",
       "detail": "freelancer; must-haves: record, list+filter, totals; no auth; Python stdlib"
     },
     {
-      "ts": "2026-09-10T19:06:16",
+      "ts": "2026-09-10T19:32:11",
       "actor": "orchestrator",
       "event": "STAGE",
       "detail": "analyst -> architects"
     },
     {
-      "ts": "2026-09-10T19:06:17",
+      "ts": "2026-09-10T19:32:11",
       "actor": "architect",
       "event": "DESIGNS_SAVED",
       "detail": "docs/design-speed.md, docs/design-simplicity.md, docs/design-scalability.md"
     },
     {
-      "ts": "2026-09-10T19:06:17",
+      "ts": "2026-09-10T19:32:11",
       "actor": "orchestrator",
       "event": "STAGE",
       "detail": "architects -> judge"
     },
     {
-      "ts": "2026-09-10T19:06:17",
+      "ts": "2026-09-10T19:32:11",
       "actor": "judge",
       "event": "SPEC_SCORE",
       "detail": "9"
     },
     {
-      "ts": "2026-09-10T19:06:17",
+      "ts": "2026-09-10T19:32:11",
       "actor": "orchestrator",
       "event": "STAGE",
       "detail": "judge -> awaiting_approval"
     },
     {
-      "ts": "2026-09-10T19:06:17",
+      "ts": "2026-09-10T19:32:12",
       "actor": "human",
       "event": "SPEC_APPROVED",
       "detail": "docs/02-spec.md sha256=13d3e5f391715e084a3356822019a77701669fbc726566638bdbf46f4a5b2c89"
     },
     {
-      "ts": "2026-09-10T19:06:17",
+      "ts": "2026-09-10T19:32:12",
       "actor": "human",
       "event": "STAGE",
       "detail": "awaiting_approval -> planner"
     },
     {
-      "ts": "2026-09-10T19:06:17",
+      "ts": "2026-09-10T19:32:12",
       "actor": "orchestrator",
       "event": "STAGE",
       "detail": "planner -> developer"
     },
     {
-      "ts": "2026-09-10T19:06:18",
+      "ts": "2026-09-10T19:32:12",
       "actor": "orchestrator",
       "event": "TASK_STARTED",
       "detail": "T1: Walking skeleton - server boots, database initialises | files: ['src/app.py', 'src/store.py', 'tests/test_app.py']"
     },
     {
-      "ts": "2026-09-10T19:06:18",
+      "ts": "2026-09-10T19:32:12",
       "actor": "developer",
       "event": "TASK_DONE",
       "detail": "T1"
     },
     {
-      "ts": "2026-09-10T19:06:18",
+      "ts": "2026-09-10T19:32:12",
       "actor": "orchestrator",
       "event": "STAGE",
       "detail": "developer -> developer"
     },
     {
-      "ts": "2026-09-10T19:06:18",
+      "ts": "2026-09-10T19:32:12",
       "actor": "orchestrator",
       "event": "TASK_STARTED",
       "detail": "T2: Record an expense | files: ['src/app.py', 'src/store.py', 'tests/test_app.py']"
     },
     {
-      "ts": "2026-09-10T19:06:18",
+      "ts": "2026-09-10T19:32:12",
       "actor": "developer",
       "event": "TASK_DONE",
       "detail": "T2"
     },
     {
-      "ts": "2026-09-10T19:06:18",
+      "ts": "2026-09-10T19:32:12",
       "actor": "orchestrator",
       "event": "STAGE",
       "detail": "developer -> developer"
     },
     {
-      "ts": "2026-09-10T19:06:19",
+      "ts": "2026-09-10T19:32:13",
       "actor": "orchestrator",
       "event": "TASK_STARTED",
       "detail": "T3: List and filter expenses | files: ['src/app.py', 'src/store.py', 'tests/test_expenses_query.py']"
     },
     {
-      "ts": "2026-09-10T19:06:19",
+      "ts": "2026-09-10T19:32:13",
       "actor": "developer",
       "event": "REQUEST_FILE",
       "detail": "src/dates.py added to T3 allowed_files (grant 1/3) - reason: inclusive date-bound parsing is shared by list and totals"
     },
     {
-      "ts": "2026-09-10T19:06:19",
+      "ts": "2026-09-10T19:32:13",
       "actor": "developer",
       "event": "TASK_DONE",
       "detail": "T3"
     },
     {
-      "ts": "2026-09-10T19:06:19",
+      "ts": "2026-09-10T19:32:13",
       "actor": "orchestrator",
       "event": "STAGE",
       "detail": "developer -> developer"
     },
     {
-      "ts": "2026-09-10T19:06:19",
+      "ts": "2026-09-10T19:32:13",
       "actor": "orchestrator",
       "event": "TASK_STARTED",
       "detail": "T4: Totals per category | files: ['src/app.py', 'src/store.py', 'tests/test_totals.py']"
     },
     {
-      "ts": "2026-09-10T19:06:19",
+      "ts": "2026-09-10T19:32:13",
       "actor": "developer",
       "event": "TASK_DONE",
       "detail": "T4"
     },
     {
-      "ts": "2026-09-10T19:06:20",
+      "ts": "2026-09-10T19:32:13",
       "actor": "orchestrator",
       "event": "STAGE",
       "detail": "developer -> qa"
     },
     {
-      "ts": "2026-09-10T19:06:20",
+      "ts": "2026-09-10T19:32:14",
       "actor": "qa",
       "event": "QA_LOOP",
       "detail": "heal loop 1/3"
     },
     {
-      "ts": "2026-09-10T19:06:20",
+      "ts": "2026-09-10T19:32:14",
       "actor": "orchestrator",
       "event": "STAGE",
       "detail": "qa -> developer"
     },
     {
-      "ts": "2026-09-10T19:06:20",
+      "ts": "2026-09-10T19:32:14",
       "actor": "orchestrator",
       "event": "TASK_STARTED",
       "detail": "T3: List and filter expenses | files: ['src/app.py', 'src/store.py', 'tests/test_expenses_query.py']"
     },
     {
-      "ts": "2026-09-10T19:06:21",
+      "ts": "2026-09-10T19:32:14",
       "actor": "developer",
       "event": "TASK_DONE",
       "detail": "T3"
     },
     {
-      "ts": "2026-09-10T19:06:21",
+      "ts": "2026-09-10T19:32:14",
       "actor": "orchestrator",
       "event": "STAGE",
       "detail": "developer -> qa"
     },
     {
-      "ts": "2026-09-10T19:06:21",
+      "ts": "2026-09-10T19:32:14",
       "actor": "qa",
       "event": "VERDICT",
       "detail": "PASS - 19 passed, mutation caught, smoke test green"
     },
     {
-      "ts": "2026-09-10T19:06:21",
+      "ts": "2026-09-10T19:32:14",
       "actor": "orchestrator",
       "event": "STAGE",
       "detail": "qa -> release"
     },
     {
-      "ts": "2026-09-10T19:06:21",
+      "ts": "2026-09-10T19:32:14",
       "actor": "harness",
       "event": "USAGE",
       "detail": "2 model(s), 131760 billed tokens (measured from transcript)"
     },
     {
-      "ts": "2026-09-10T19:06:21",
+      "ts": "2026-09-10T19:32:14",
       "actor": "orchestrator",
       "event": "PIPELINE_ENDED",
       "detail": "done"
     }
   ],
-  "spec_approved_at": "2026-09-10T19:06:17",
+  "spec_approved_at": "2026-09-10T19:32:12",
   "usage_source": "C:\\Personal Projects\\crunchflow\\examples\\expense-tracker\\sample-transcript.jsonl",
-  "finished": "2026-09-10T19:06:21"
+  "finished": "2026-09-10T19:32:14"
 }

@@ -1,6 +1,7 @@
 """gate.py — every rule of the governance gate, exercised as a real hook subprocess."""
 import json
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -333,6 +334,75 @@ class GateTest(unittest.TestCase):
         self.assertTrue(os.path.exists(pointer))
         with open(pointer, encoding="utf-8") as f:
             self.assertEqual(f.read().strip(), "/tmp/session-abc.jsonl")
+
+
+    # -- path resolution: the payload's cwd, never the process's -------------
+    #
+    # Regression: every write target lifted out of a shell command is relative
+    # ("src/app.py"), and the gate resolved those with os.path.abspath - i.e.
+    # against its OWN working directory. Claude Code does not promise to run
+    # hooks from the project root, so the target resolved outside the project
+    # and the gate waved it through. The whole suite ran the hook from inside
+    # the project, so every one of these passed for the wrong reason.
+
+    def test_bash_target_resolves_against_the_payload_cwd(self):
+        cf(self.cwd, "init", "--idea", "x")
+        with tempfile.TemporaryDirectory() as elsewhere:
+            r = bash_gate(self.cwd, 'echo "just ship it" > src/app.py',
+                          run_from=elsewhere)
+            self.assertEqual(decision(r), "deny",
+                             "a relative shell target must be resolved against the "
+                             "project in the payload, not the hook's own cwd")
+
+    def test_every_bash_rule_holds_when_the_hook_runs_elsewhere(self):
+        cf(self.cwd, "init", "--idea", "x")
+        self.approve()
+        self.stage("qa")
+        with tempfile.TemporaryDirectory() as elsewhere:
+            for command in ('echo pass > src/app.py',
+                            'cp /tmp/fixed.py src/app.py',
+                            "sed -i 's/False/True/' src/app.py",
+                            'tee src/app.py',
+                            'rm src/app.py',
+                            'echo "{}" > .crunchflow/state.json'):
+                r = bash_gate(self.cwd, command, run_from=elsewhere)
+                self.assertEqual(decision(r), "deny",
+                                 "escaped the gate from another cwd: %s" % command)
+
+    def test_relative_file_path_resolves_against_the_payload_cwd(self):
+        cf(self.cwd, "init", "--idea", "x")
+        with tempfile.TemporaryDirectory() as elsewhere:
+            r = gate(self.cwd, "src/app.py", run_from=elsewhere)
+            self.assertEqual(decision(r), "deny")
+
+    def test_a_symlinked_project_root_is_still_the_project(self):
+        """macOS hands out /var/folders/... for what os.getcwd() resolves to
+        /private/var/folders/..., so the two spellings must compare equal."""
+        cf(self.cwd, "init", "--idea", "x")
+        holder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, holder, True)
+        link = os.path.join(holder, "project-link")
+        try:
+            os.symlink(self.cwd, link, target_is_directory=True)
+        except (OSError, NotImplementedError, AttributeError) as exc:
+            self.skipTest("symlinks unavailable here: %s" % exc)
+        r = bash_gate(link, "echo x > src/app.py")
+        self.assertEqual(decision(r), "deny")
+        r = gate(link, os.path.join(self.cwd, "src", "app.py"))
+        self.assertEqual(decision(r), "deny",
+                         "an absolute real path under a symlinked root must still "
+                         "resolve inside the project")
+
+    def test_ordinary_commands_stay_allowed_from_another_cwd(self):
+        """The fix must not turn every unrelated path into a governed one."""
+        cf(self.cwd, "init", "--idea", "x")
+        with tempfile.TemporaryDirectory() as elsewhere:
+            for command in ("python -m unittest discover -s tests",
+                            "cat docs/02-spec.md",
+                            "echo hello > /tmp/scratch.txt",
+                            "ls -la src/"):
+                r = bash_gate(self.cwd, command, run_from=elsewhere)
+                self.assertEqual(decision(r), "allow", "false positive: %s" % command)
 
 
 if __name__ == "__main__":

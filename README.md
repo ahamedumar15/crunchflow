@@ -1,7 +1,7 @@
 # CrunchFlow 📡
 
 [![CI](https://github.com/ahamedumar15/crunchflow/actions/workflows/ci.yml/badge.svg)](https://github.com/ahamedumar15/crunchflow/actions/workflows/ci.yml)
-[![tests](https://img.shields.io/badge/governance%20tests-70-brightgreen)](crunchflow/tests)
+[![tests](https://img.shields.io/badge/governance%20tests-75-brightgreen)](crunchflow/tests)
 [![python](https://img.shields.io/badge/python-3.9%20%E2%80%93%203.13-blue)](https://github.com/ahamedumar15/crunchflow/actions/workflows/ci.yml)
 [![license](https://img.shields.io/badge/license-MIT-black)](LICENSE)
 [![dependencies](https://img.shields.io/badge/dependencies-0-blueviolet)](crunchflow/scripts)
@@ -94,7 +94,7 @@ Prompts are suggestions; **hooks are physics**. `hooks/gate.py` runs before ever
 
 ## Test the governance layer
 
-The enforcement code is itself under test — **70 tests** covering every gate rule, the state machine's legal transitions and artefact preconditions, the spec-hash binding (tamper → denied → restore → allowed), Bash write-target governance (including QA's five ways of trying to reach `src/`, and eight ordinary commands that must *not* trip it), the request-file budget, path-traversal refusal, the mutation round-trip and its crash window, transcript-derived usage, a parallel-writers regression, and gate-bypass hardening (UTF-8 BOM stdin, case-varied paths on case-insensitive filesystems):
+The enforcement code is itself under test — **75 tests** covering every gate rule, the state machine's legal transitions and artefact preconditions, the spec-hash binding (tamper → denied → restore → allowed), Bash write-target governance (including QA's seven ways of trying to reach `src/`, eight ordinary commands that must *not* trip it, and every rule re-checked with the hook running from a different working directory), the request-file budget, path-traversal refusal, the mutation round-trip and its crash window, transcript-derived usage, a parallel-writers regression, and gate-bypass hardening (UTF-8 BOM stdin, case-varied paths on case-insensitive filesystems):
 
 ```
 cd crunchflow

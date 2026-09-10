@@ -26,7 +26,15 @@ def cf(cwd, *args, check=True):
     return r
 
 
-def gate(cwd, file_path, tool="Write", raw_stdin=None, command=None, transcript=None):
+def gate(cwd, file_path, tool="Write", raw_stdin=None, command=None, transcript=None,
+         run_from=None):
+    """Invoke the gate as a real hook subprocess.
+
+    `cwd` is the project in the payload; `run_from` is where the hook PROCESS
+    runs, which Claude Code does not promise is the project root. They differ
+    on purpose in the regression tests: resolving a relative write target
+    against the process cwd instead of the payload cwd failed the gate open.
+    """
     if raw_stdin is not None:
         payload = raw_stdin
     else:
@@ -37,11 +45,12 @@ def gate(cwd, file_path, tool="Write", raw_stdin=None, command=None, transcript=
             body["transcript_path"] = transcript
         payload = json.dumps(body)
     return subprocess.run([sys.executable, GATE], input=payload,
-                          cwd=cwd, capture_output=True, text=True, encoding="utf-8")
+                          cwd=run_from or cwd, capture_output=True, text=True,
+                          encoding="utf-8")
 
 
-def bash_gate(cwd, command):
-    return gate(cwd, "", command=command)
+def bash_gate(cwd, command, run_from=None):
+    return gate(cwd, "", command=command, run_from=run_from)
 
 
 def decision(result):

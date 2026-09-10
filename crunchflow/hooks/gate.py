@@ -121,26 +121,52 @@ def deny(reason):
     decide(DENY, "CrunchFlow gate: " + reason)
 
 
+def _rel_within(base, candidate):
+    """candidate as a POSIX path relative to base, or None if it escapes base."""
+    try:
+        rel = os.path.relpath(candidate, base)
+    except ValueError:
+        return None  # Windows: different drive - not ours to govern
+    rel = rel.replace(os.sep, "/")
+    return None if rel == ".." or rel.startswith("../") else rel
+
+
 def to_rel(file_path, cwd):
     """(rel, ck) for a path inside the project, else None.
+
+    Relative paths are resolved against the PAYLOAD's cwd, never against this
+    process's own working directory. Claude Code does not promise to run hooks
+    from the project root, and every write target extracted from a shell
+    command is relative ("src/app.py"), so os.path.abspath() would resolve them
+    somewhere else entirely and the gate would wave them through as "outside
+    the project". That is a silent fail-open, which is the worst kind.
 
     ck is the case-folded comparison key. On a case-insensitive filesystem
     (Windows) SRC/app.py, Src/App.py and src/app.py are the SAME file, so every
     rule must classify them identically - otherwise the governance layer is
-    bypassed just by varying case. os.path.normcase lowercases (and folds path separators)
-    on Windows and is a no-op on POSIX, where SRC/ genuinely is a different
-    directory, so this stays correct on both. rel keeps the original case for
-    human-readable audit and deny messages.
+    bypassed just by varying case. os.path.normcase lowercases (and folds path
+    separators) on Windows and is a no-op on POSIX, where SRC/ genuinely is a
+    different directory, so this stays correct on both. rel keeps the original
+    case for human-readable audit and deny messages.
     """
     if not file_path:
         return None
-    try:
-        rel = os.path.relpath(os.path.abspath(file_path), os.path.abspath(cwd))
-    except ValueError:
-        return None  # Windows: different drive than cwd - not ours to govern
-    rel = rel.replace("\\", "/")
-    if rel.startswith(".."):
-        return None  # outside this project - not ours to govern
+    base = os.path.abspath(cwd)
+    candidate = file_path if os.path.isabs(file_path) else os.path.join(base, file_path)
+    candidate = os.path.abspath(candidate)
+
+    rel = _rel_within(base, candidate)
+    if rel is None:
+        # Fall back to fully resolved paths: a symlinked project root (macOS
+        # hands out /var/folders/... for what os.getcwd() calls
+        # /private/var/folders/...) makes two spellings of the same directory
+        # look like an escape from it.
+        try:
+            rel = _rel_within(os.path.realpath(base), os.path.realpath(candidate))
+        except OSError:
+            rel = None
+    if rel is None:
+        return None
     return rel, os.path.normcase(rel).replace("\\", "/")
 
 
