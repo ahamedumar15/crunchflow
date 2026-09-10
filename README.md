@@ -1,7 +1,7 @@
 # CrunchFlow 📡
 
 [![CI](https://github.com/ahamedumar15/crunchflow/actions/workflows/ci.yml/badge.svg)](https://github.com/ahamedumar15/crunchflow/actions/workflows/ci.yml)
-[![tests](https://img.shields.io/badge/governance%20tests-103-brightgreen)](crunchflow/tests)
+[![tests](https://img.shields.io/badge/governance%20tests-120-brightgreen)](crunchflow/tests)
 [![python](https://img.shields.io/badge/python-3.9%20%E2%80%93%203.13-blue)](https://github.com/ahamedumar15/crunchflow/actions/workflows/ci.yml)
 [![license](https://img.shields.io/badge/license-MIT-black)](LICENSE)
 [![dependencies](https://img.shields.io/badge/dependencies-0-blueviolet)](crunchflow/scripts)
@@ -53,7 +53,35 @@ quickly". The hook denies it — the hook, not the model.
 /crunchflow:crunch "expense tracker API"     # full pipeline: 3 architects
 /crunchflow:crunch-status                    # stage lights, tasks, audit trail
 /crunchflow:crunch-approve                   # the human gate — nothing builds without it
+/crunchflow:govern "<what you're doing>"     # governed session in an existing repo
+/crunchflow:govern-end                       # close it and get the record
 ```
+
+## Two ways to use it
+
+**The pipeline** builds something new under a human approval gate — `/crunchflow:crunch`.
+
+**A governed session** is for everything else: the repo you already have, a change
+you already understand, worked on normally — with the same referee watching every
+write and the same append-only trail recording it.
+
+```
+/crunchflow:govern "add rate limiting to the upload endpoint" --scope src/api,tests/api
+  ... now just work. The gate denies writes outside that scope, and records every one.
+/crunchflow:govern-end
+  → files written 3 · writes denied 2 · scope grants 1/5 · 48,210 billed tokens
+```
+
+No analyst, no architect tournament, no spec — a session has no stages to be in, and
+`cf_state.py` refuses the pipeline machinery while one is open. What it gives you is
+the part that transfers to real work: **a scope you agree in advance**, and an
+account afterwards of exactly what the AI changed and what it was stopped from
+changing. A write that lands outside the scope is denied by the hook; the honest
+escape is `request-file`, granted and logged, five times per session — past that the
+scope was simply drawn wrong and it is a human's call to redraw it.
+
+Leave `--scope` off and nothing is denied: you still get the complete audit trail,
+which is the cheapest possible way to start.
 
 ## Works on your repo, not just on `src/`
 
@@ -115,7 +143,7 @@ Prompts are suggestions; **hooks are physics**. `hooks/gate.py` runs before ever
 - **Approval is bound to bytes, not to a boolean.** `/crunchflow:crunch-approve` records `sha256(docs/02-spec.md)`. The spec freezes at that moment, and if the file changes afterwards by so much as a byte, every write to `src/` and `tests/` is denied until the approved bytes come back or a human re-approves. Check any time with `cf_state.py verify-spec`.
 - **Scope guard:** during a task, the developer can write *only* that task's allowed files, wherever this project keeps its code. A genuinely needed extra file goes through `request-file` — granted and logged, but **capped at 3 per task**; past that, a human must re-scope the task.
 - **QA can't fix code — not even from a shell.** An examiner who can edit the exam is not an examiner. The gate extracts the *write targets* of a shell command (redirects, `tee`, `sed -i`, `cp`/`mv`, `rm`, `dd of=`, `patch`, `git apply`, inline `python -c` that opens a file for writing) and runs each one through the same rules. The mutation sabotage runs through `mutate.py`, outside Claude's editing tools entirely.
-- **Escape hatch:** outside a pipeline, small edits are allowed but logged. Designed, not forgotten.
+- **Escape hatch:** outside a pipeline or session, small edits are allowed but logged. Designed, not forgotten.
 - **Everything is audited, permanently.** Every ALLOW, DENY, approval, and scope extension appends to `.crunchflow/audit.jsonl` — append-only, never truncated, archived beside the state it explains when a run is reset. (`state.json` keeps the last 500 for display; a cache may be truncated, a trail may not.)
 - **One state, no races:** every mutation goes through `cf_state.py` under `.crunchflow/state.lock`, so the three parallel architects can't erase each other's updates. Audit appends need no lock at all — `O_APPEND` plus one write — so the trail costs O(1) per event instead of rewriting the state file.
 - **Recovery is a command, not surgery:** a finished or failed run is archived with `cf_state.py reset` (`--force` to abandon a live one). A stuck run is unstuck with `set-stage --force`, which is audited as `STAGE_FORCED` — no hand-deleting state files.
@@ -125,7 +153,7 @@ Prompts are suggestions; **hooks are physics**. `hooks/gate.py` runs before ever
 
 ## Test the governance layer
 
-The enforcement code is itself under test — **103 tests** covering every gate rule, the state machine's legal transitions and artefact preconditions, the spec-hash binding (tamper → denied → restore → allowed), Bash write-target governance (including QA's seven ways of trying to reach `src/`, eight ordinary commands that must *not* trip it, and every rule re-checked with the hook running from a different working directory), configurable code/test roots (the same rules driven against a Java layout, longest-prefix classification, a config that cannot move mid-run), the request-file budget, path-traversal refusal, the mutation round-trip and its crash window, transcript-derived usage, a parallel-writers regression, and gate-bypass hardening (UTF-8 BOM stdin, case-varied paths on case-insensitive filesystems):
+The enforcement code is itself under test — **120 tests** covering every gate rule, the state machine's legal transitions and artefact preconditions, the spec-hash binding (tamper → denied → restore → allowed), Bash write-target governance (including QA's seven ways of trying to reach `src/`, eight ordinary commands that must *not* trip it, and every rule re-checked with the hook running from a different working directory), configurable code/test roots (the same rules driven against a Java layout, longest-prefix classification, a config that cannot move mid-run), governed sessions (scope enforcement through both the file tools and the shell, the pipeline machinery refused mid-session, an unrestricted session that denies nothing but records everything), the request-file budget, path-traversal refusal, the mutation round-trip and its crash window, transcript-derived usage, a parallel-writers regression, and gate-bypass hardening (UTF-8 BOM stdin, case-varied paths on case-insensitive filesystems):
 
 ```
 cd crunchflow
@@ -136,7 +164,7 @@ CI runs the whole suite on **Ubuntu, Windows and macOS × Python 3.9–3.13** �
 
 ## What's in the box
 
-7 agent definitions (9 pipeline roles — the architect runs ×3), 3 commands, 2 skills (spec-writing, task-decomposition), 2 `PreToolUse` hook matchers plus a `Stop` hook, 4 plain-Python scripts (`cf_state.py` single-writer state API, `cf_common.py` shared helpers, `mutate.py`, `dashboard.py`), and a stdlib-only test suite for the governance layer itself. **Zero dependencies, no network calls, no telemetry** — you can audit the whole governance layer in twenty minutes. Cheap models on analysis/reporting stages, strong models on design/code/verify — measured per-stage timing and real token counts on the dashboard. MIT licensed.
+7 agent definitions (9 pipeline roles — the architect runs ×3), 5 commands, 2 skills (spec-writing, task-decomposition), 2 `PreToolUse` hook matchers plus a `Stop` hook, 4 plain-Python scripts (`cf_state.py` single-writer state API, `cf_common.py` shared helpers, `mutate.py`, `dashboard.py`), and a stdlib-only test suite for the governance layer itself. **Zero dependencies, no network calls, no telemetry** — you can audit the whole governance layer in twenty minutes. Cheap models on analysis/reporting stages, strong models on design/code/verify — measured per-stage timing and real token counts on the dashboard. MIT licensed.
 
 ## Roadmap
 

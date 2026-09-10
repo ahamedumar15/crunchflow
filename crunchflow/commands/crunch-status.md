@@ -5,6 +5,10 @@ description: Show the CrunchFlow pipeline status — stage, tasks, QA loops, and
 Report the current CrunchFlow pipeline state. Read-only: change nothing.
 
 1. Run: `python "${CLAUDE_PLUGIN_ROOT}/scripts/cf_state.py" show`
+   **If the state has a `governed` block**, this is a governed session, not a pipeline: report its
+   intent, whether it is live, its scope, the writes allowed and denied so far, and the scope grants
+   used — then stop. There are no stages, spec or tasks to report, and the next action is
+   `/crunchflow:govern-end`.
    (Use whichever of `python`, `python3`, `py -3` actually runs — on Windows `python`/`python3` may be a non-functional Store shim, so fall through to `py -3`.)
    (If it reports no state file, say no pipeline has run in this project and suggest `/crunchflow:crunch "<idea>"`.)
 

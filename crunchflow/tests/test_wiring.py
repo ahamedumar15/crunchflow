@@ -70,6 +70,18 @@ class WiringTest(unittest.TestCase):
             self.assertEqual("Bash" in line, may_shell,
                              "%s Bash access changed: %s" % (name, line.strip()))
 
+    def test_every_shipped_command_has_frontmatter(self):
+        """A command with no description does not appear in the /-menu."""
+        expected = {"crunch.md", "crunch-approve.md", "crunch-status.md",
+                    "govern.md", "govern-end.md"}
+        found = set(os.listdir(os.path.join(ROOT, "commands")))
+        self.assertEqual(expected, found)
+        for name in sorted(found):
+            with open(os.path.join(ROOT, "commands", name), encoding="utf-8") as f:
+                text = f.read()
+            self.assertTrue(text.startswith("---"), name)
+            self.assertIn("description:", text.split("---")[1], name)
+
 
 if __name__ == "__main__":
     unittest.main()

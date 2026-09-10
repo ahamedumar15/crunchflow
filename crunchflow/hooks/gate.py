@@ -8,7 +8,8 @@ persuaded, prompted, or tricked.
 
 Rules (top-down, one implementation shared by the file tools and Bash):
   0. .crunchflow/** is written only via cf_state.py           -> DENY
-  1. No pipeline active: code/test edits allowed but LOGGED   -> ALLOW (escape hatch)
+  1a. Governed session: only the declared scope, all writes LOGGED
+  1b. No pipeline active: code/test edits allowed but LOGGED  -> ALLOW (escape hatch)
   2. The spec is frozen the moment a human approves it;
      the task list is frozen once building starts             -> DENY
   3. No code writes before the human approved the spec        -> DENY
@@ -268,7 +269,25 @@ def evaluate(ck, rel, tool, state, cwd, config):
                 "CrunchFlow state is written only through cf_state.py. Direct edits "
                 "to .crunchflow/ are not allowed.", None, None)
 
-    # Rule 1 - escape hatch: outside a pipeline everything is allowed, but code
+    # Rule 1a - a governed session: ordinary work, watched. No spec and no
+    # stages, so none of the pipeline rules below apply; what applies is the
+    # declared scope (if any) and a complete record of every write.
+    session = (state or {}).get("governed") or {}
+    if session.get("active"):
+        scope = [fold(entry) for entry in (session.get("scope") or [])]
+        if scope and (in_code or in_tests) and not any(under(ck, e) for e in scope):
+            return (DENY,
+                    "'%s' is outside this governed session's scope: %s. If you "
+                    "genuinely need it, run: python <plugin>/scripts/cf_state.py "
+                    "request-file %s --reason \"...\" - granted and logged, up to a "
+                    "per-session budget that cf_state.py reports when it grants."
+                    % (rel, session.get("scope"), rel),
+                    "BLOCKED",
+                    "session %s %s - outside scope %s"
+                    % (tool, rel, session.get("scope")))
+        return (ALLOW, "", "ALLOWED", "session %s %s" % (tool, rel))
+
+    # Rule 1b - escape hatch: outside a pipeline everything is allowed, but code
     # edits leave a trace. Governance is scoped, not oppressive.
     if not (state and state.get("pipeline_active")):
         if governed:

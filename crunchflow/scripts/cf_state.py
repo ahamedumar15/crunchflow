@@ -24,6 +24,8 @@ itself is append-only (.crunchflow/audit.jsonl) and is never truncated.
 
 Usage:
   python cf_state.py init --idea "expense tracker" [--quick]
+  python cf_state.py govern --intent "..." [--scope src/api,tests/api]
+  python cf_state.py govern-end                   # close a governed session
   python cf_state.py show [--key stage]
   python cf_state.py config [--preset node|java|go|python] [--detect]
                             [--code-roots a,b] [--test-roots c] ...
@@ -103,6 +105,7 @@ MIN_SPEC_LINES = 10     # a spec a human can meaningfully approve
 MAX_QA_LOOPS = 3
 MAX_AUDIT = 500         # display window in state.json; the real trail is audit.jsonl
 MAX_FILE_REQUESTS = 3   # scope extensions per task before a human must step in
+MAX_SESSION_REQUESTS = 5  # a session is longer-lived than a task, so slightly looser
 LOCK_TIMEOUT = 10.0
 LOCK_STALE = 30.0       # a lock file older than this belongs to a dead process
 
@@ -198,6 +201,28 @@ def require_state():
     return state
 
 
+def session_of(state):
+    return (state or {}).get("governed") or {}
+
+
+def require_pipeline():
+    """A governed session has no stages, spec or tasks - refuse the machinery.
+
+    Without this, `set-stage developer` during a governed session would drive
+    a state machine that was never started, and the gate would then apply
+    pipeline rules to a session that has no approved spec.
+    """
+    state = require_state()
+    if session_of(state).get("active"):
+        sys.exit("cf_state: a governed session is running (%s). It has no stages or "
+                 "spec - that is the point. Close it with 'govern-end' before "
+                 "starting a pipeline." % session_of(state).get("intent", "?"))
+    if not state.get("pipeline_active"):
+        sys.exit("cf_state: no active pipeline. Run 'init' (or '/crunchflow:crunch') "
+                 "first.")
+    return state
+
+
 def check_precondition(stage):
     """None if the stage may start, else the reason it may not."""
     rule = PRECONDITION_ARTIFACTS.get(stage)
@@ -278,6 +303,105 @@ def show_config(config, source):
     print("  docs root     %s" % config["docs_root"])
     paths = common.doc_paths(config)
     print("  artefacts     %s" % ", ".join(paths[k] for k in ("brief", "spec", "tasks")))
+
+
+def cmd_govern(args):
+    """Start a governed session: scope + audit around ordinary work.
+
+    No analyst, no spec, no stages. The point is the other 90% of real work -
+    an existing repository, a change you already understand - with the same
+    referee watching the write paths and the same append-only trail recording
+    what happened.
+    """
+    state = load()
+    if state and state.get("pipeline_active"):
+        sys.exit("cf_state: a pipeline is active (stage: %s). Finish it, or abandon "
+                 "it with 'end --status failed' then 'reset', before starting a "
+                 "governed session." % state.get("stage"))
+    if session_of(state).get("active"):
+        sys.exit("cf_state: a governed session is already running: %s. Close it with "
+                 "'govern-end' first." % session_of(state).get("intent", "?"))
+
+    scope = []
+    if args.scope:
+        for piece in args.scope.split(","):
+            root = common.normalize_root(piece)
+            if piece.strip() and not root:
+                sys.exit("cf_state: --scope got '%s', which is not a path inside this "
+                         "project." % piece.strip())
+            if root:
+                scope.append(root)
+
+    config = common.load_config()
+    state = {
+        "schema": 2,
+        "pipeline_active": False,
+        "mode": "govern",
+        "idea": args.intent,
+        "governed": {
+            "active": True,
+            "intent": args.intent,
+            "scope": scope,
+            "started": now(),
+            "file_requests": 0,
+        },
+        "spec_approved": False,
+        "tasks": [],
+        "started": now(),
+        "config": config,
+        "usage": {},
+        "audit": [],
+    }
+    audit(state, "human", "SESSION_STARTED",
+          "%s | scope: %s" % (args.intent, scope or "whole project (audit only)"))
+    save(state)
+    print("governed session started: %s" % args.intent)
+    if scope:
+        print("scope locked to: %s" % ", ".join(scope))
+        print("Writes to code or tests outside that scope will be DENIED by the gate.")
+    else:
+        print("scope: the whole project - audit only, nothing will be denied.")
+        print("Tighten it with: govern --scope <paths> (after govern-end).")
+    print("Governed roots: code=%s tests=%s"
+          % (", ".join(config["code_roots"]), ", ".join(config["test_roots"])))
+    print("Every write the AI makes is now recorded in .crunchflow/audit.jsonl.")
+
+
+def cmd_govern_end(_args):
+    state = require_state()
+    session = session_of(state)
+    if not session.get("active"):
+        sys.exit("cf_state: no governed session is running.")
+    entries = common.read_audit(state=state)
+    touched, blocked = [], 0
+    for entry in entries:
+        detail = entry.get("detail") or ""
+        if not detail.startswith("session "):
+            continue
+        if entry.get("event") == "BLOCKED":
+            blocked += 1
+        elif entry.get("event") == "ALLOWED":
+            parts = detail.split()
+            if len(parts) >= 3 and parts[2] not in touched:
+                touched.append(parts[2])
+    session["active"] = False
+    session["finished"] = now()
+    session["files_touched"] = touched
+    session["blocked"] = blocked
+    state["finished"] = now()
+    audit(state, "human", "SESSION_ENDED",
+          "%d file(s) written, %d write(s) denied" % (len(touched), blocked))
+    save(state)
+    print("governed session closed: %s" % session.get("intent"))
+    print("  files written   %d%s" % (len(touched),
+                                      ("  (%s)" % ", ".join(touched[:6])) if touched else ""))
+    print("  writes denied   %d" % blocked)
+    print("  grants used     %d/%d" % (session.get("file_requests", 0), MAX_SESSION_REQUESTS))
+    tokens = sum(v.get("input", 0) + v.get("output", 0)
+                 for v in (state.get("usage") or {}).values())
+    if tokens:
+        print("  billed tokens   %d (measured from the transcript)" % tokens)
+    print("Full trail: .crunchflow/audit.jsonl - render it with dashboard.py.")
 
 
 def cmd_config(args):
@@ -365,6 +489,10 @@ def split_roots(raw, flag):
 
 def cmd_init(args):
     existing = load()
+    if session_of(existing).get("active"):
+        sys.exit("cf_state: a governed session is running (%s). Close it with "
+                 "'govern-end' before starting a pipeline."
+                 % session_of(existing).get("intent", "?"))
     if existing and existing.get("pipeline_active"):
         sys.exit(
             "cf_state: a pipeline is already active (stage: %s). Finish it, or run "
@@ -404,7 +532,7 @@ def cmd_show(args):
 def cmd_set_stage(args):
     if args.stage not in STAGES:
         sys.exit("cf_state: unknown stage '%s' (valid: %s)" % (args.stage, ", ".join(STAGES)))
-    state = require_state()
+    state = require_pipeline()
     prev = state.get("stage", "idle")
     if not args.force:
         legal = TRANSITIONS.get(prev, ()) + ("failed",)
@@ -426,7 +554,7 @@ def cmd_set_stage(args):
 
 
 def cmd_spec_score(args):
-    state = require_state()
+    state = require_pipeline()
     state["spec_score"] = args.score
     audit(state, "judge", "SPEC_SCORE", str(args.score))
     save(state)
@@ -434,7 +562,7 @@ def cmd_spec_score(args):
 
 
 def cmd_approve(_args):
-    state = require_state()
+    state = require_pipeline()
     if state.get("stage") != "awaiting_approval":
         sys.exit(
             "cf_state: nothing to approve - stage is '%s', not 'awaiting_approval'."
@@ -523,7 +651,7 @@ def cmd_commands(args):
 
 
 def cmd_start_task(args):
-    state = require_state()
+    state = require_pipeline()
     files = []
     for raw in args.files.split(","):
         if not raw.strip():
@@ -553,7 +681,7 @@ def cmd_start_task(args):
 
 
 def cmd_complete_task(_args):
-    state = require_state()
+    state = require_pipeline()
     task = state.get("current_task")
     if not task:
         sys.exit("cf_state: no current task.")
@@ -568,9 +696,13 @@ def cmd_complete_task(_args):
 
 def cmd_request_file(args):
     state = require_state()
+    session = session_of(state)
+    if session.get("active"):
+        return request_file_for_session(state, session, args)
     task = state.get("current_task")
     if not task:
-        sys.exit("cf_state: no current task - request-file only works mid-task.")
+        sys.exit("cf_state: no current task - request-file only works mid-task, or "
+                 "inside a governed session.")
     rel = normalize_rel(args.path)
     if rel is None:
         sys.exit("cf_state: '%s' is not a path inside this project. Scope grants are "
@@ -603,8 +735,44 @@ def cmd_request_file(args):
           % (task["file_requests"], MAX_FILE_REQUESTS, rel, task["id"]))
 
 
+def request_file_for_session(state, session, args):
+    """Widen a governed session's scope, logged and budgeted.
+
+    A session has no plan to be wrong, so a grant only ever means the scope
+    was drawn too tight. Past the budget that is a judgement call for a
+    human, not another grant.
+    """
+    rel = normalize_rel(args.path)
+    if rel is None:
+        sys.exit("cf_state: '%s' is not a path inside this project." % args.path)
+    scope = session.setdefault("scope", [])
+    if not scope:
+        print("this session has no scope restriction - '%s' is already writable." % rel)
+        return
+    if any(rel == entry or rel.startswith(entry + "/") for entry in scope):
+        print("'%s' is already inside the session scope - nothing to do." % rel)
+        return
+    used = session.get("file_requests", 0)
+    if used >= MAX_SESSION_REQUESTS:
+        audit(state, "hook", "REQUEST_FILE_DENIED",
+              "session: %s refused - budget %d/%d spent" % (rel, used, MAX_SESSION_REQUESTS))
+        save(state)
+        sys.exit("cf_state: session scope-grant budget spent (%d/%d). The scope was "
+                 "drawn wrong: close the session with 'govern-end' and start a new "
+                 "one with the paths you actually need."
+                 % (used, MAX_SESSION_REQUESTS))
+    session["file_requests"] = used + 1
+    scope.append(rel)
+    audit(state, "developer", "REQUEST_FILE",
+          "session: %s added to scope (grant %d/%d) - reason: %s"
+          % (rel, session["file_requests"], MAX_SESSION_REQUESTS, args.reason))
+    save(state)
+    print("granted (%d/%d): %s added to the session scope (logged)."
+          % (session["file_requests"], MAX_SESSION_REQUESTS, rel))
+
+
 def cmd_qa_loop(_args):
-    state = require_state()
+    state = require_pipeline()
     state["qa_loops"] = state.get("qa_loops", 0) + 1
     n = state["qa_loops"]
     if n > MAX_QA_LOOPS:
@@ -744,6 +912,14 @@ def main():
     s = sub.add_parser("show")
     s.add_argument("--key")
     s.set_defaults(fn=cmd_show)
+
+    s = sub.add_parser("govern", help="start a governed session (scope + audit, no pipeline)")
+    s.add_argument("--intent", required=True, help="what this session is for")
+    s.add_argument("--scope", help="comma-separated paths the AI may write (default: all)")
+    s.set_defaults(fn=cmd_govern)
+
+    s = sub.add_parser("govern-end")
+    s.set_defaults(fn=cmd_govern_end)
 
     s = sub.add_parser("config", help="show or set which paths the gate governs")
     s.add_argument("--preset", choices=sorted(common.PRESETS))

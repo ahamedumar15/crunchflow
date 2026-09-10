@@ -6,6 +6,12 @@ worth something if it says precisely what is enforced, by what, and what is
 not. This document is that statement. Where the answer is "discipline, not
 physics", it says so.
 
+CrunchFlow governs work two ways: the **pipeline** (a greenfield build behind a
+human approval gate) and a **governed session** (ordinary work in an existing
+repository, fenced by a scope agreed in advance). Both are policed by the same
+referee and recorded in the same append-only trail. Everything below applies to
+both unless it names one.
+
 Scope: the governance layer — [`hooks/gate.py`](crunchflow/hooks/gate.py),
 [`scripts/cf_state.py`](crunchflow/scripts/cf_state.py),
 [`scripts/mutate.py`](crunchflow/scripts/mutate.py) and the hook wiring in
@@ -66,6 +72,9 @@ model only gets to hear the answer.
 | The audit trail cannot be truncated | append-only JSONL, archived on reset | `test_audit_trail_is_append_only` |
 | The governed layout cannot be edited by an agent | rule 0 covers all of `.crunchflow/` | `test_crunchflow_dir_always_denied` |
 | The layout cannot change mid-run | `config` refuses while `pipeline_active` | `test_the_layout_cannot_change_mid_run` |
+| A governed session writes only its declared scope | rule 1a | `test_out_of_scope_code_is_denied` |
+| Session scope holds through the shell too | rule 1a + Bash targets | `test_bash_writes_obey_the_session_scope` |
+| Pipeline machinery cannot run inside a session | `require_pipeline()` | `test_pipeline_machinery_is_refused_during_a_session` |
 | A crashing gate still rules, and denies mid-run | `emergency()` | `test_internal_error_denies_while_a_pipeline_is_active` |
 | A missing Python interpreter blocks, not allows | `exit 2` ending the hook chain | `test_pretooluse_fails_closed_when_no_interpreter_resolves` |
 
@@ -135,7 +144,19 @@ code. Three things reduce it: `cf_state.py config` prints the effective layout,
 and every dashboard carries a **Governed layout** section showing the boundary
 that run was actually held to. Check that section once and the risk is gone.
 
-**7. The escape hatch is real.** With no pipeline running, everything is allowed
+**7. A session with no `--scope` denies nothing.** That is the documented
+default, because an audit trail with no friction is the cheapest useful thing
+the tool can offer — but it is audit, not enforcement. The scope is what has
+teeth, and `/crunchflow:govern` is instructed to propose one rather than let the
+default pass silently.
+
+**8. A governed session has no spec, so it has no spec rules.** No approval
+gate, no frozen document, no hash binding, no authorised-command list. The only
+boundary is the scope, and the only guarantee is the record. Do not read a
+session's audit trail as evidence that a change matched an agreed requirement —
+there was no agreed requirement. That is what the pipeline is for.
+
+**9. The escape hatch is real.** With no pipeline running, everything is allowed
 and code-adjacent edits are logged as `ESCAPE_HATCH`. That is a deliberate
 product decision: governance is scoped to a run, not to your whole life.
 

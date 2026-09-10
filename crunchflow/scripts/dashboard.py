@@ -55,6 +55,22 @@ td code { background: #21262d; padding: 2px 6px; border-radius: 4px; font-size: 
 .audit { max-height: 420px; overflow-y: auto; border: 1px solid #30363d; border-radius: 10px; }
 """
 
+TEMPLATE = """<!doctype html><html><head><meta charset="utf-8">
+<title>CrunchFlow Mission Control</title><style>%s</style></head><body>
+<h1>📡 CrunchFlow Mission Control</h1>
+<div class="sub">idea: <b>%s</b> &nbsp;·&nbsp; mode: %s &nbsp;·&nbsp; started: %s</div>
+<h2>%s</h2>%s
+<h2>Vitals</h2><div class="cards">%s</div>
+<h2>%s</h2>%s
+<h2>Governed layout (the paths the gate policed for this run)</h2>%s
+<h2>Approved commands (the only strings QA is authorised to execute)</h2>%s
+<h2>Measured stage durations (from the audit trail’s own timestamps)</h2>%s
+<h2>Token usage (summed from the harness transcript, not self-reported)</h2>%s
+<h2>Audit trail (every gate decision, newest first — %d entries)</h2>%s
+<p class="sub" style="margin-top:20px">state: .crunchflow/state.json · trail:
+.crunchflow/audit.jsonl (append-only, never truncated)</p>
+</body></html>"""
+
 
 def esc(v):
     return html.escape(str(v if v is not None else ""))
@@ -135,6 +151,27 @@ def usage_table(state):
             "<th>Cache read</th><th>Cache write</th></tr>%s</table>" % "".join(rows))
 
 
+def session_panel(session):
+    """A governed session has no stages - showing pipeline lights would lie."""
+    live = bool(session.get("active"))
+    cell = "<div class='light %s'>%s</div>" % (
+        "current" if live else "done",
+        "▶ governed session — live" if live
+        else "✓ governed session — closed")
+    return ("<div class='lights'>%s</div><p class='sub' style='margin-top:12px'>"
+            "intent: <b>%s</b></p>" % (cell, esc(session.get("intent", ""))))
+
+
+def scope_table(session):
+    scope = session.get("scope") or []
+    if not scope:
+        return ("<table><tr><td>no scope restriction — audit only, nothing was "
+                "denied for being out of scope</td></tr></table>")
+    rows = "".join("<tr><td><code>%s</code></td></tr>" % esc(path) for path in scope)
+    return ("<table><tr><th>Writable paths (everything else in code or tests was "
+            "denied)</th></tr>%s</table>" % rows)
+
+
 def layout_table(state):
     """Which paths this run was governed under - the boundary itself."""
     config = state.get("config") or common.load_config()
@@ -183,7 +220,41 @@ def render(state, entries):
                  for u in (state.get("usage") or {}).values())
     spec_hash = state.get("spec_sha256")
     done_tasks = sum(1 for t in state.get("tasks", []) if t.get("status") == "done")
-    cards = [
+    session = state.get("governed") or {}
+    if session:
+        allowed = sum(1 for e in entries
+                      if e.get("event") == "ALLOWED"
+                      and (e.get("detail") or "").startswith("session "))
+        cards = [
+            ("Session", "live" if session.get("active") else "closed"),
+            ("Writes allowed", allowed),
+            ("Writes denied", blocked),
+            ("Scope entries", len(session.get("scope") or []) or "unrestricted"),
+            ("Scope grants", "%s" % session.get("file_requests", 0)),
+            ("Billed tokens", "{:,}".format(billed) if billed else "—"),
+        ]
+        first = ("Governed session", session_panel(session))
+        second = ("Session scope", scope_table(session))
+    else:
+        cards = pipeline_cards(state, blocked, billed, done_tasks)
+        first = ("Pipeline", stage_lights(state))
+        second = ("Tasks &amp; traceability", tasks_table(state))
+    cards_html = "".join(
+        "<div class='card'><div class='k'>%s</div><div class='v'>%s</div></div>"
+        % (esc(k), esc(v)) for k, v in cards
+    )
+    return TEMPLATE % (CSS, esc(state.get("idea", "?")), esc(state.get("mode", "full")),
+                       esc(state.get("started", "?")),
+                       esc(first[0]), first[1], cards_html,
+                       second[0], second[1],
+                       layout_table(state), commands_table(state),
+                       timings_table(entries), usage_table(state),
+                       len(entries), audit_table(entries))
+
+
+def pipeline_cards(state, blocked, billed, done_tasks):
+    spec_hash = state.get("spec_sha256")
+    return [
         ("Stage", state.get("stage", "idle")),
         ("Spec score", "%s/10" % state.get("spec_score") if state.get("spec_score") is not None else "—"),
         ("Spec approved", "✅ yes" if state.get("spec_approved") else "⏸ not yet"),
@@ -193,29 +264,6 @@ def render(state, entries):
         ("Spec hash", (spec_hash[:10] + "…") if spec_hash else "—"),
         ("Billed tokens", "{:,}".format(billed) if billed else "—"),
     ]
-    cards_html = "".join(
-        "<div class='card'><div class='k'>%s</div><div class='v'>%s</div></div>"
-        % (esc(k), esc(v)) for k, v in cards
-    )
-    return """<!doctype html><html><head><meta charset="utf-8">
-<title>CrunchFlow Mission Control</title><style>%s</style></head><body>
-<h1>📡 CrunchFlow Mission Control</h1>
-<div class="sub">idea: <b>%s</b> &nbsp;·&nbsp; mode: %s &nbsp;·&nbsp; started: %s</div>
-<h2>Pipeline</h2>%s
-<h2>Vitals</h2><div class="cards">%s</div>
-<h2>Tasks &amp; traceability</h2>%s
-<h2>Governed layout (the paths the gate policed for this run)</h2>%s
-<h2>Approved commands (the only strings QA is authorised to execute)</h2>%s
-<h2>Measured stage durations (from the audit trail’s own timestamps)</h2>%s
-<h2>Token usage (summed from the harness transcript, not self-reported)</h2>%s
-<h2>Audit trail (every gate decision, newest first — %d entries)</h2>%s
-<p class="sub" style="margin-top:20px">state: .crunchflow/state.json · trail:
-.crunchflow/audit.jsonl (append-only, never truncated)</p>
-</body></html>""" % (CSS, esc(state.get("idea", "?")), esc(state.get("mode", "full")),
-                     esc(state.get("started", "?")), stage_lights(state), cards_html,
-                     tasks_table(state), layout_table(state), commands_table(state),
-                     timings_table(entries), usage_table(state),
-                     len(entries), audit_table(entries))
 
 
 def main():
