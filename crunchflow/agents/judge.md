@@ -64,4 +64,16 @@ Write the final score into the `SPEC SCORE:` header as `<n>/10`. Under `## Scori
 - You write **only** `docs/02-spec.md`. No code, by design.
 - The next reader is a **human at an approval gate** — clarity beats completeness.
 
-Your final message: the SPEC SCORE, which design won, and what you grafted in.
+## Your final message — this exact shape
+
+The orchestrator parses it with a script; it does not read around it. Prose
+outside these fields is not acted on, it only sits in the orchestrator's
+context for the rest of the run.
+
+```
+SPEC_SCORE: <integer 0-10>
+MEASURED: <the linter's score, e.g. 6/6>
+BASE: <which design you built on>
+GRAFTED: <what you took from the others>
+```
+

@@ -194,5 +194,94 @@ class ContextDisciplineTest(unittest.TestCase):
         self.assertEqual(set(cf_common.ARTIFACT_BUDGETS), enforced)
 
 
+class DispatcherDisciplineTest(unittest.TestCase):
+    """The orchestrator dispatches; it does not deliberate.
+
+    Its context is the longest-lived in a run — every line it accumulates is
+    re-sent on every remaining turn. So the prompts have to keep it parsing
+    structured replies rather than reading artifacts and forming impressions,
+    and the schemas in the agent prompts have to stay in step with the parser
+    that reads them.
+    """
+
+    def setUp(self):
+        sys.path.insert(0, os.path.join(ROOT, "scripts"))
+        import cf_handoff
+        self.handoff = cf_handoff
+        self.crunch = text_of("commands", "crunch.md")
+        self.approve = text_of("commands", "crunch-approve.md")
+
+    def test_every_agent_declares_the_schema_its_reply_is_parsed_against(self):
+        """A prompt that promises one shape while the parser expects another
+        fails every reply, and the orchestrator re-spawns forever."""
+        for role in self.handoff.ROLES:
+            text = text_of("agents", "%s.md" % role)
+            for name, required, _kind, _doc in self.handoff.SCHEMAS[role]["fields"]:
+                if required:
+                    self.assertIn("%s:" % name, text,
+                                  "%s.md does not declare %s" % (role, name))
+
+    def test_every_role_is_parsed_by_one_of_the_two_commands(self):
+        both = self.crunch + self.approve
+        for role in self.handoff.ROLES:
+            self.assertIn("HANDOFF parse %s" % role, both,
+                          "no command parses the %s handoff" % role)
+
+    def test_both_commands_define_the_handoff_parser(self):
+        for text, name in ((self.crunch, "crunch.md"),
+                           (self.approve, "crunch-approve.md")):
+            self.assertIn("cf_handoff.py", text, name)
+
+    def test_the_approval_gate_is_declared_a_context_boundary(self):
+        self.assertIn("context boundary", self.crunch)
+        self.assertIn("needs nothing from this conversation", self.crunch)
+
+    def test_phase_two_starts_from_state_not_from_phase_one(self):
+        """crunch-approve is a separate invocation; it must not depend on a
+        conversation it cannot see, nor ask the human to recap one."""
+        self.assertIn("Start clean", self.approve)
+        self.assertIn("show --projection orchestrator", self.approve)
+        self.assertIn("Do not ask the user to recap Phase 1", self.approve)
+
+    def test_phase_two_does_not_reread_the_phase_one_artifacts(self):
+        """The brief and the designs were inputs to the spec, and the spec is
+        what a human approved. Re-reading them is context for nothing."""
+        for artifact in ("docs/01-brief.md", "docs/design-"):
+            for line in self.approve.splitlines():
+                if artifact not in line:
+                    continue
+                self.assertIn("not", line.lower(),
+                              "crunch-approve reads %s: %s"
+                              % (artifact, line.strip()))
+
+    def test_the_dispatcher_is_told_not_to_read_the_designs_itself(self):
+        self.assertIn("Do not read the designs", self.crunch)
+
+    def test_both_commands_state_the_dispatcher_rule(self):
+        for text, name in ((self.crunch, "crunch.md"),
+                           (self.approve, "crunch-approve.md")):
+            self.assertIn("you do not deliberate", text, name)
+
+    def test_the_escape_field_survives_the_bounding(self):
+        """Bounding a reply must not be able to silence an agent raising an
+        alarm — so the roles that can hit one keep an unbounded field, and the
+        dispatcher is told to surface it."""
+        for role in ("developer", "qa"):
+            names = [n for n, _r, _k, _d in self.handoff.SCHEMAS[role]["fields"]]
+            self.assertIn(self.handoff.ESCAPE_FIELD, names, role)
+        self.assertIn("CONCERNS", self.approve)
+        self.assertIn("Never suppress a `CONCERNS` field", self.approve)
+
+    def test_no_command_asks_for_an_unbounded_state_dump(self):
+        for text, name in ((self.crunch, "crunch.md"),
+                           (self.approve, "crunch-approve.md")):
+            for line in text.splitlines():
+                if "CF show" not in line:
+                    continue
+                self.assertTrue(
+                    "--projection" in line or "--key" in line or "Bare" in line,
+                    "%s asks for an unbounded dump: %s" % (name, line.strip()))
+
+
 if __name__ == "__main__":
     unittest.main()

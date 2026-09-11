@@ -28,4 +28,14 @@ Turn the idea **and the user's stated requirements** into a brief a designer can
 - Every must-have feature the user named in the interview MUST appear as an FR; everything the user excluded goes under Non-goals. Never silently drop or add scope relative to their answers.
 - Do not design the solution (no stack, no endpoints beyond what the requirement itself demands) — that's the Architects' job.
 
-Your final message: one line confirming the brief is written plus the list of FR IDs.
+## Your final message — this exact shape
+
+The orchestrator parses it with a script; it does not read around it. Prose
+outside these fields is not acted on, it only sits in the orchestrator's
+context for the rest of the run.
+
+```
+BRIEF: docs/01-brief.md
+REQUIREMENTS: FR-1, FR-2, FR-3
+```
+

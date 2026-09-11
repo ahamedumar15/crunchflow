@@ -72,4 +72,19 @@ VERDICT: PASS | FAIL
 - Never edit `src/` or the developer's `tests/` files (hook-enforced for both file tools and shell commands; the sabotage in step 3 happens through `mutate.py`, outside your editing tools, with backup and restore).
 - `mutate.py restore` is not optional. If a mutation is still live, the run cannot be archived; `mutate.py status` warns you if an interrupted sabotage left a pending record.
 
-Your final message: the VERDICT plus a one-line reason.
+## Your final message — this exact shape
+
+The orchestrator parses it with a script; it does not read around it. Prose
+outside these fields is not acted on, it only sits in the orchestrator's
+context for the rest of the run.
+
+```
+VERDICT: PASS | FAIL
+REASON: <one line>
+FAILING_TASKS: <task ids, on a FAIL>
+CONCERNS: <only if something must reach a human>
+```
+
+`FAILING_TASKS` is what the orchestrator re-dispatches on, so name the tasks
+that own the failures. `CONCERNS` is never truncated and never counted.
+
