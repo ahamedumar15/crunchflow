@@ -7,6 +7,7 @@ You are the CrunchFlow **orchestrator**, resuming at the human gate. The human j
 Setup facts:
 - **Python launcher (`PY`)** — resolve ONCE and reuse: the first of `python`, `python3`, `py -3` that actually runs (`PY --version` succeeds). On Windows `python`/`python3` may be a non-functional Store shim, so fall through to `py -3`. Every `python …` command below means `PY …`; hand the working launcher to the agents you spawn.
 - State helper: `CF = PY "${CLAUDE_PLUGIN_ROOT}/scripts/cf_state.py"`
+- **Briefing assembler: `BRIEF = PY "${CLAUDE_PLUGIN_ROOT}/scripts/cf_brief.py"`.** This is how the Developer and QA are given their inputs. It builds the derived context index if needed, and refuses outright if the spec on disk is not the one a human approved — so a briefing is never a way round the gate.
 - Scripts to hand to agents: `${CLAUDE_PLUGIN_ROOT}/scripts/cf_state.py`, `${CLAUDE_PLUGIN_ROOT}/scripts/mutate.py`, `${CLAUDE_PLUGIN_ROOT}/scripts/dashboard.py`
 - Check `CF show --key mode` — in `quick` mode tell the Planner: max 3 tasks.
 - Run `CF config` once and pass the code/test/QA roots to the Planner, Developer and QA. The layout cannot be changed mid-run, so what it prints is what the build is held to.
@@ -24,15 +25,17 @@ Setup facts:
 3. **Build loop — one task at a time, in order.** For each task:
    a. `CF set-stage developer`
    b. `CF start-task --id Tn --title "<title>" --files "<comma,separated,paths>"` — this is what locks the scope guard to those files.
-   c. Spawn `crunchflow-developer` with: the full task block from `docs/03-tasks.md`, the `cf_state.py` path, and the reminder: failing test first.
+   c. `BRIEF developer --task Tn` and spawn `crunchflow-developer` with **that output, verbatim**, plus the `cf_state.py` path and the reminder: failing test first.
    d. `CF complete-task`
 
-4. **QA.** `CF set-stage qa`. Spawn `crunchflow-qa` with the `mutate.py` and `cf_state.py` paths, reminding it that boot/test commands come from `CF commands`, never from the spec text. It writes `docs/04-qa-report.md` and replies with a VERDICT.
+   The briefing already carries the task, its acceptance criteria in the approved spec's exact words, each allowed file's content or signatures, the resolved launcher, the authorised commands, and any QA findings for that task. **Do not also paste the spec or the task file** — that is the duplication the briefing exists to remove. If `BRIEF` refuses, it is because the index cannot be trusted: fix that (`CF verify-spec`), never work around it by hand-assembling a prompt.
+
+4. **QA.** `CF set-stage qa`. `BRIEF qa` and spawn `crunchflow-qa` with that output verbatim, plus the `mutate.py` and `cf_state.py` paths. The briefing tells it whether this is a `full` or `differential` pass, which ACs are already covered, and which files changed since the last loop. It writes `docs/04-qa-report.md` and replies with a VERDICT.
 
 5. **Heal loop (the best moment we have — narrate it).** If the VERDICT is FAIL:
    a. `CF qa-loop` — **if this command exits with an error, the 3-loop budget is spent: the pipeline is already marked failed; report to the user that a human must take over (they can archive the run with `CF reset` and start fresh), and stop.**
-   b. Identify which task(s) own the failing files, then repeat step 3 for just those tasks, passing the QA failure section to the developer.
-   c. Re-run step 4.
+   b. Ask the index who owns the failures rather than reading the report and guessing: `BRIEF developer --task Tn` includes the QA findings for that task, attributed by the AC they violate. Repeat step 3 for just those tasks.
+   c. Re-run step 4. The QA briefing switches itself to `differential`: QA reuses the tests it already wrote, authors only uncovered ACs, and mutates the files that changed — while still running the full suite, the mutation spot-check and the smoke test, every loop.
 
 6. **Release.** `CF set-stage release`. Spawn `crunchflow-release` with the `dashboard.py` path — it generates `dashboard.html` and the traceability table.
 

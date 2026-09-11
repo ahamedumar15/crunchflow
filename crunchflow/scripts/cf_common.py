@@ -411,6 +411,13 @@ def classify_path(rel, config=None):
 # gets a human past one, and the override is audited as STAGE_FORCED like every
 # other deliberate exception.
 
+# Below this many lines a file is cheaper to hand over whole than to describe:
+# a symbol map plus the follow-up read the developer makes anyway costs more
+# than the file did. Above it the map is the point. One number, shared by the
+# index (which marks each file inline_eligible) and the briefing (which obeys
+# that mark), so the two can never disagree about what "small" means.
+INLINE_MAX_LINES = 150
+
 ARTIFACT_BUDGETS = {
     "brief": {"lines": 80},
     "designs": {"lines": 120},      # per design file, not for all three together

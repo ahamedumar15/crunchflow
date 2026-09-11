@@ -139,6 +139,52 @@ class ContextDisciplineTest(unittest.TestCase):
         self.assertIn("%d-task ceiling" % budgets["tasks"]["tasks"],
                       text_of("agents", "planner.md"))
 
+    def test_the_executing_agents_are_told_they_get_a_briefing(self):
+        for name in ("developer.md", "qa.md"):
+            text = text_of("agents", name)
+            self.assertIn("BRIEFING", text, name)
+            self.assertIn("Do not go looking", text, name)
+
+    def test_no_executing_agent_is_told_to_rediscover_what_it_is_handed(self):
+        """The failure mode that would REVERSE this optimisation: a prompt that
+        still says 'read the spec' while the briefing already quotes the ACs
+        makes the agent do both, and Phase C then costs more than it saved."""
+        developer = text_of("agents", "developer.md")
+        self.assertNotIn("**Read first:** the spec", developer)
+        for text, name in ((developer, "developer.md"),
+                           (text_of("agents", "qa.md"), "qa.md")):
+            for line in text.splitlines():
+                if "py -3" not in line:
+                    continue
+                self.assertIn("No ", line,
+                              "%s still instructs launcher discovery: %s"
+                              % (name, line.strip()))
+
+    def test_the_orchestrator_assembles_both_briefings(self):
+        approve = text_of("commands", "crunch-approve.md")
+        self.assertIn("cf_brief.py", approve)
+        self.assertIn("BRIEF developer --task", approve)
+        self.assertIn("BRIEF qa", approve)
+
+    def test_the_briefing_assembler_ships(self):
+        self.assertTrue(os.path.exists(
+            os.path.join(ROOT, "scripts", "cf_brief.py")))
+
+    def test_qa_is_told_to_record_what_it_authored(self):
+        """Without the record, every heal loop re-authors from scratch and the
+        differential mode never engages."""
+        qa = text_of("agents", "qa.md")
+        self.assertIn("qa-record", qa)
+        self.assertIn("differential", qa)
+
+    def test_qa_is_never_told_it_may_skip_grading_the_developer(self):
+        """Differential QA trims authoring it already did. The full suite, the
+        mutation spot-check and the smoke test run every loop."""
+        qa = text_of("agents", "qa.md")
+        self.assertIn("Every loop, in full", qa)
+        self.assertIn("never skipped", qa)
+        self.assertIn("Every loop — a heal loop changed the code", qa)
+
     def test_every_artifact_with_a_budget_is_enforced_at_a_stage(self):
         """A budget nothing checks is a comment. Each one must sit on the
         precondition of the stage that consumes that document."""

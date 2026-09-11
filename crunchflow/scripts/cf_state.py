@@ -989,6 +989,74 @@ def request_file_for_session(state, session, args):
           % (session["file_requests"], MAX_SESSION_REQUESTS, rel))
 
 
+def symbol_shas():
+    """{path: sha256} from the symbols index, or {} if it has not been built.
+
+    Read straight from the derived index rather than re-walking the tree: the
+    index already computed these, and a second implementation would be a second
+    answer to 'has this file changed?'.
+    """
+    path = os.path.join(state_dir(), "context", "symbols.json")
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    files = data.get("files") if isinstance(data, dict) else None
+    if not isinstance(files, list):
+        return {}
+    return dict((entry.get("path"), entry.get("sha256")) for entry in files
+                if isinstance(entry, dict) and entry.get("path"))
+
+
+def cmd_qa_record(args):
+    """Record what QA authored, so a heal loop can be differential.
+
+    QA's independence is not what this trims. On loop 2 the spec is byte-frozen
+    (approve() bound its sha256), so the acceptance criteria QA would write
+    tests from are provably the same ones it already wrote tests from -
+    re-deriving them is duplicated reasoning, not a second opinion. What still
+    runs every single loop is the part that grades the developer: the full
+    suite, the mutation spot-check and the smoke test.
+
+    The code-sha snapshot is what makes 'mutate what changed' possible on the
+    next loop.
+    """
+    state = require_pipeline()
+    criteria = sorted(set(
+        piece.strip() for piece in (args.acs or "").split(",") if piece.strip()))
+    files = sorted(set(
+        piece.strip().replace("\\", "/") for piece in (args.files or "").split(",")
+        if piece.strip()))
+    record = {
+        "spec_sha256": state.get("spec_sha256"),
+        "acceptance_criteria": criteria,
+        "test_files": files,
+        "loop": state.get("qa_loops", 0),
+        "at": now(),
+    }
+    qa = state.get("qa") or {}
+    previous = qa.get("authored") or {}
+    # Authoring accumulates across loops: loop 2 adds the ACs it found missing,
+    # it does not replace loop 1's record with a shorter one.
+    if previous.get("spec_sha256") == record["spec_sha256"]:
+        record["acceptance_criteria"] = sorted(
+            set(previous.get("acceptance_criteria") or []) | set(criteria))
+        record["test_files"] = sorted(
+            set(previous.get("test_files") or []) | set(files))
+    qa["authored"] = record
+    qa["code_shas"] = symbol_shas()
+    state["qa"] = qa
+    audit(state, "qa", "QA_AUTHORED",
+          "loop %d: %d AC(s) covered by %d test file(s)"
+          % (record["loop"], len(record["acceptance_criteria"]),
+             len(record["test_files"])))
+    save(state)
+    print("QA authoring recorded: %d AC(s), %d test file(s), %d code file(s) "
+          "snapshotted." % (len(record["acceptance_criteria"]),
+                            len(record["test_files"]), len(qa["code_shas"])))
+
+
 def cmd_qa_loop(_args):
     state = require_pipeline()
     state["qa_loops"] = state.get("qa_loops", 0) + 1
@@ -1203,6 +1271,14 @@ def main():
     s.add_argument("path")
     s.add_argument("--reason", required=True)
     s.set_defaults(fn=cmd_request_file)
+
+    s = sub.add_parser("qa-record",
+                       help="record the ACs QA authored tests for, and snapshot "
+                            "code shas so the next loop can mutate what changed")
+    s.add_argument("--acs", required=True,
+                   help="comma-separated AC IDs the QA tests now cover")
+    s.add_argument("--files", help="comma-separated QA test files written")
+    s.set_defaults(fn=cmd_qa_record)
 
     s = sub.add_parser("qa-loop")
     s.set_defaults(fn=cmd_qa_loop)

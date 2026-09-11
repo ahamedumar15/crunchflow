@@ -549,10 +549,16 @@ def build_symbols(base, config):
         if digest is None:
             continue
         extension = os.path.splitext(rel)[1].lower()
+        line_count = common.count_lines(full)
         entry = {
             "path": rel,
             "sha256": digest,
-            "lines": common.count_lines(full),
+            "lines": line_count,
+            # The R3 rule, decided here rather than by each consumer: a small
+            # file is cheaper handed over whole than described and then read
+            # anyway. The briefing obeys this mark; it does not re-derive it.
+            "inline_eligible": bool(line_count is not None
+                                    and line_count <= common.INLINE_MAX_LINES),
             "kind": common.classify_path(rel, config) or "other",
             "signatures": [],
             "metadata": {"language": extension.lstrip(".") or "unknown",

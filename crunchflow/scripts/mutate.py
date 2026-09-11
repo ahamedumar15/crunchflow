@@ -90,6 +90,22 @@ def code_roots(explicit):
     return [os.path.join(*root.split("/")) for root in roots]
 
 
+def preferred_files(raw, available):
+    """The --files subset that actually exists, in the order given."""
+    if not raw:
+        return []
+    wanted = []
+    for piece in raw.split(","):
+        rel = piece.strip().replace("\\", "/").lstrip("./")
+        if not rel:
+            continue
+        for path in available:
+            if path.replace(os.sep, "/").lstrip("./") == rel:
+                wanted.append(path)
+                break
+    return wanted
+
+
 def cmd_sabotage(args):
     if os.path.exists(RECORD):
         sys.exit("mutate: a mutation is already live - run 'restore' first.")
@@ -107,6 +123,18 @@ def cmd_sabotage(args):
 
     rng = random.Random(args.seed)
     rng.shuffle(files)
+
+    # On a heal loop QA mutates what actually changed - that is where a
+    # regression would be. The narrowing is a PREFERENCE, never a restriction:
+    # if nothing in the named files carries a mutable line, the spot-check
+    # widens to the whole code base rather than silently not happening. A loop
+    # that skipped the mutation check would be a loop that stopped proving the
+    # suite can fail, which is the entire point of the exercise.
+    scope = "all"
+    preferred = preferred_files(args.files, files)
+    if preferred:
+        files = preferred + [f for f in files if f not in preferred]
+        scope = "preferred"
 
     for target in files:
         with open(target, "r", encoding="utf-8") as f:
@@ -133,6 +161,13 @@ def cmd_sabotage(args):
             "original": original.rstrip("\n"),
             "mutated": mutated.rstrip("\n"),
             "mutation": desc,
+            # Honest about which pool this came from: a heal loop that asked
+            # for changed files and got a mutation somewhere else should say so
+            # in the QA report rather than imply it spot-checked the change.
+            "scope": ("changed files" if scope == "preferred"
+                      and target in preferred
+                      else "all code (no mutable line in the named files)"
+                      if scope == "preferred" else "all code"),
         }
         # Record first. A crash between here and the write leaves a
         # restorable record, which is recoverable; the reverse order leaves
@@ -189,6 +224,10 @@ def main():
     s.add_argument("--dir", default=None,
                    help="one root to sabotage (default: the configured code roots)")
     s.add_argument("--seed", type=int, default=None)
+    s.add_argument("--files", default=None,
+                   help="comma-separated paths to try first (a heal loop "
+                        "mutates what changed); widens to all code if none of "
+                        "them carry a mutable line, and the record says so")
     s.set_defaults(fn=cmd_sabotage)
 
     s = sub.add_parser("restore")
