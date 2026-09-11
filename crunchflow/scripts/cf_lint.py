@@ -41,34 +41,17 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cf_common as common  # noqa: E402  (sys.path must be set before this import)
 
-FR_RE = re.compile(r"\bFR-(\d+)\b")
-AC_RE = re.compile(r"\bAC-(\d+)\.(\d+)\b")
-# An ID is DEFINED when a label follows it - "FR-1:", "**FR-1**:", "FR-1 - ".
-# A bare mention ("as required by FR-1") defines nothing, which is what stops a
-# spec's prose from inventing requirements the brief never stated.
-LABEL_RE = re.compile(r"\**\s*[:—–-]")
+# The FR/AC/task parsers live in cf_common, shared with cf_index: the linter
+# scores the traceability spine and the index is built from it, so they must be
+# reading the same thing. Two parsers would be two spines that agree right up
+# until the day they matter.
+fr_ids = common.fr_ids
+ac_entries = common.ac_entries
+parse_tasks = common.parse_tasks
+is_edge = common.is_edge
+read_text = common.read_text
+
 NON_GOALS_RE = re.compile(r"non[-\s]?goals?\b", re.IGNORECASE)
-COVERS_RE = re.compile(r"^\s*[-*]?\s*\**covers\**\s*:", re.IGNORECASE)
-CRITERIA_RE = re.compile(r"^\s*[-*]?\s*\**test\s+criteria\**\s*:", re.IGNORECASE)
-
-# Vocabulary that marks an acceptance criterion as exercising an edge rather
-# than the happy path. Deliberately broad: a false PASS here costs less than a
-# false FAIL that sends a correct spec back round the loop for no reason.
-EDGE_WORDS = (
-    "empty", "negative", "missing", "invalid", "malformed", "zero", "null",
-    "blank", "wrong type", "non-numeric", "non numeric", "duplicate",
-    "too long", "too large", "too many", "out of range", "unknown", "absent",
-    "reject", "refus", "error", "fail", "not found", "bad request",
-    "400", "401", "403", "404", "409", "413", "422", "500",
-    "unauthor", "forbidden", "boundary", "edge case", "no such",
-)
-
-EDGE_RE = re.compile("|".join(re.escape(word) for word in EDGE_WORDS), re.IGNORECASE)
-# "a non-empty id" and "not empty" are happy-path assertions that happen to
-# contain an edge word. Without this, AC-1.1 "returns 201 and a non-empty id"
-# would excuse FR-1 from ever having a real edge case - the check would pass
-# most loudly on exactly the specs it exists to catch.
-NEGATED_RE = re.compile(r"(?:\bnon|\bnot)[\s\-]*$", re.IGNORECASE)
 
 JUDGED_CHECKS = (
     (2, "Every AC is measurable"),
@@ -79,69 +62,6 @@ JUDGED_CHECKS = (
 MEASURED_POINTS = 6
 JUDGED_POINTS = len(JUDGED_CHECKS)
 
-
-def read_text(path):
-    try:
-        with open(path, "r", encoding="utf-8", errors="replace") as f:
-            return f.read()
-    except OSError:
-        return None
-
-
-def fr_ids(text):
-    """Every FR the document DEFINES, falling back to mentions if it labels none.
-
-    The fallback matters for a brief that lists requirements in a table or a
-    numbered list without a colon: under-reading the brief would silently pass
-    a spec that covers nothing at all.
-    """
-    defined, mentioned = set(), set()
-    for line in (text or "").splitlines():
-        for match in FR_RE.finditer(line):
-            number = int(match.group(1))
-            mentioned.add(number)
-            if LABEL_RE.match(line[match.end():]):
-                defined.add(number)
-    return defined or mentioned
-
-
-def ac_entries(text):
-    """{(fr, n): the text that follows the ID} for every AC in the document."""
-    found = {}
-    for line in (text or "").splitlines():
-        for match in AC_RE.finditer(line):
-            key = (int(match.group(1)), int(match.group(2)))
-            rest = line[match.end():].strip(" :-—–*\t")
-            if key not in found or (rest and not found[key]):
-                found[key] = rest
-    return found
-
-
-def parse_tasks(text):
-    """[{id, covers:{fr}, criteria:{(fr,n)}}] from a Planner task document."""
-    tasks, current = [], None
-    for line in (text or "").splitlines():
-        heading = common.TASK_HEADING_RE.match(line.strip())
-        if heading:
-            current = {"id": "T" + heading.group(1), "covers": set(), "criteria": set()}
-            tasks.append(current)
-            continue
-        if current is None:
-            continue
-        if COVERS_RE.match(line):
-            current["covers"].update(int(n) for n in FR_RE.findall(line))
-        elif CRITERIA_RE.match(line):
-            current["criteria"].update((int(a), int(b)) for a, b in AC_RE.findall(line))
-    return tasks
-
-
-def is_edge(text):
-    """Does this criterion exercise an edge rather than the happy path?"""
-    lowered = (text or "").lower()
-    for match in EDGE_RE.finditer(lowered):
-        if not NEGATED_RE.search(lowered[:match.start()]):
-            return True
-    return False
 
 
 def check(number, name, passed, detail):

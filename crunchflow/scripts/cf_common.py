@@ -362,6 +362,42 @@ def governed_roots(config):
     return list(config.get("code_roots") or []) + list(config.get("test_roots") or [])
 
 
+def classify_path(rel, config=None):
+    """'code', 'test', 'qa_test' or None - the longest matching prefix wins.
+
+    Longest-prefix is what makes nested layouts work: with src/main/java as
+    code and src/test/java as tests, a path is classified by the deeper match
+    rather than by whichever root happened to be checked first.
+
+    gate.py deliberately keeps its own copy of this rule rather than importing
+    it - an import error in the referee would fail the whole governance layer
+    open. This copy is for everything that is NOT the referee, and it must stay
+    in step with the gate's: both read the same config, and test_gate.py pins
+    the gate's behaviour independently.
+    """
+    config = config or DEFAULT_CONFIG
+    key = os.path.normcase((rel or "").replace("\\", "/").strip("/")).replace("\\", "/")
+
+    def under(root):
+        # normcase turns "/" into "\" on Windows, so the separators have to be
+        # folded back BOTH sides of the comparison - otherwise "tests\qa" never
+        # matches "tests/qa/..." and every QA test is classified as an ordinary
+        # developer test on exactly one platform.
+        root = os.path.normcase(
+            (root or "").replace("\\", "/").strip("/")).replace("\\", "/")
+        return bool(root) and (key == root or key.startswith(root + "/"))
+
+    if under(config.get("qa_test_root")):
+        return "qa_test"
+    best, kind = "", None
+    for group, name in ((config.get("test_roots") or [], "test"),
+                        (config.get("code_roots") or [], "code")):
+        for root in group:
+            if under(root) and len(root) > len(best):
+                best, kind = root, name
+    return kind
+
+
 # --- artifact budgets -----------------------------------------------------
 # Every artifact byte is re-read by every downstream agent, multiplied by that
 # agent's turn count, so an unbounded document inflates the whole run rather
@@ -386,6 +422,148 @@ ARTIFACT_BUDGETS = {
 # "## T1: ..." - the Planner's machine-parsed task heading. Shared with cf_lint
 # so counting tasks and tracing them can never disagree about what a task is.
 TASK_HEADING_RE = re.compile(r"^#{2,3}\s*T(\d+)\s*:", re.IGNORECASE)
+
+
+# --- artifact parsing -----------------------------------------------------
+# FR and AC IDs are the traceability spine: requirement -> criterion -> task ->
+# code -> test. Everything downstream hangs off them, so they are parsed in
+# exactly ONE place. cf_lint scores against these functions and cf_index builds
+# its indices from them; two implementations would be two spines that agree
+# right up until the day they matter.
+
+FR_RE = re.compile(r"\bFR-(\d+)\b")
+AC_RE = re.compile(r"\bAC-(\d+)\.(\d+)\b")
+# An ID is DEFINED when a label follows it - "FR-1:", "**FR-1**:", "FR-1 - ".
+# A bare mention ("as required by FR-1") defines nothing, which is what stops a
+# spec's prose from inventing requirements the brief never stated.
+LABEL_RE = re.compile(r"\**\s*[:—–-]")
+# The Planner's per-task fields, as a single alternation: one field ends where
+# the next begins, so a description may run over several lines without a
+# continuation marker.
+# The trailing `\**` matters: the Planner's template writes `**Covers:**`, so
+# the closing asterisks fall AFTER the colon. Without consuming them a
+# description arrives as "** the real text".
+TASK_FIELD_RE = re.compile(
+    r"^\s*[-*]\s*\**(covers|description|test\s+criteria|allowed\s+files)\**\s*:\**",
+    re.IGNORECASE)
+ID_STRIP = " :-—–*\t"
+
+# Vocabulary that marks an acceptance criterion as exercising an edge rather
+# than the happy path. Deliberately broad: a false positive here costs less
+# than a false negative that sends a correct spec back round the loop.
+EDGE_WORDS = (
+    "empty", "negative", "missing", "invalid", "malformed", "zero", "null",
+    "blank", "wrong type", "non-numeric", "non numeric", "duplicate",
+    "too long", "too large", "too many", "out of range", "unknown", "absent",
+    "reject", "refus", "error", "fail", "not found", "bad request",
+    "400", "401", "403", "404", "409", "413", "422", "500",
+    "unauthor", "forbidden", "boundary", "edge case", "no such",
+)
+EDGE_RE = re.compile("|".join(re.escape(word) for word in EDGE_WORDS), re.IGNORECASE)
+# "a non-empty id" and "not empty" are happy-path assertions that happen to
+# contain an edge word. Without this, AC-1.1 "returns 201 and a non-empty id"
+# would excuse FR-1 from ever having a real edge case - the check would pass
+# most loudly on exactly the specs it exists to catch.
+NEGATED_RE = re.compile(r"(?:\bnon|\bnot)[\s\-]*$", re.IGNORECASE)
+
+
+def read_text(path):
+    """A document's text, or None if it is not there / not readable."""
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def is_edge(text):
+    """Does this criterion exercise an edge rather than the happy path?"""
+    lowered = (text or "").lower()
+    for match in EDGE_RE.finditer(lowered):
+        if not NEGATED_RE.search(lowered[:match.start()]):
+            return True
+    return False
+
+
+def fr_entries(text):
+    """{n: text} for every FR the document DEFINES, else every one it mentions.
+
+    The fallback matters for a brief that lists requirements in a table or a
+    numbered list without a colon: under-reading the brief would silently pass
+    a spec that covers nothing at all.
+    """
+    defined, mentioned = {}, {}
+    for line in (text or "").splitlines():
+        for match in FR_RE.finditer(line):
+            number = int(match.group(1))
+            rest = line[match.end():].strip(ID_STRIP)
+            if number not in mentioned or (rest and not mentioned[number]):
+                mentioned[number] = rest
+            if LABEL_RE.match(line[match.end():]):
+                if number not in defined or (rest and not defined[number]):
+                    defined[number] = rest
+    return defined or mentioned
+
+
+def fr_ids(text):
+    """The set of FR numbers a document declares."""
+    return set(fr_entries(text))
+
+
+def ac_entries(text):
+    """{(fr, n): the text that follows the ID} for every AC in the document."""
+    found = {}
+    for line in (text or "").splitlines():
+        for match in AC_RE.finditer(line):
+            key = (int(match.group(1)), int(match.group(2)))
+            rest = line[match.end():].strip(ID_STRIP)
+            if key not in found or (rest and not found[key]):
+                found[key] = rest
+    return found
+
+
+def parse_tasks(text):
+    """The Planner's task blocks, as dicts.
+
+    Returns [{id, title, covers:{fr}, criteria:{(fr,n)}, allowed_files:[...],
+    description}] in document order - the order the build loop runs them in.
+    """
+    tasks, current, field = [], None, None
+    for line in (text or "").splitlines():
+        stripped = line.strip()
+        heading = TASK_HEADING_RE.match(stripped)
+        if heading:
+            current = {"id": "T" + heading.group(1),
+                       "title": stripped[heading.end():].strip(ID_STRIP),
+                       "covers": set(), "criteria": set(),
+                       "allowed_files": [], "description": ""}
+            tasks.append(current)
+            field = None
+            continue
+        if current is None:
+            continue
+        match = TASK_FIELD_RE.match(line)
+        if match:
+            field = re.sub(r"\s+", "_", match.group(1).strip().lower())
+            body = line[match.end():]
+        elif field and stripped and not stripped.startswith("#"):
+            body = line          # a continuation of the field above
+        else:
+            if not stripped:
+                field = None
+            continue
+        if field == "covers":
+            current["covers"].update(int(n) for n in FR_RE.findall(body))
+        elif field == "test_criteria":
+            current["criteria"].update(
+                (int(a), int(b)) for a, b in AC_RE.findall(body))
+        elif field == "allowed_files":
+            current["allowed_files"].extend(
+                path.strip() for path in CODE_SPAN_RE.findall(body))
+        elif field == "description":
+            current["description"] = (current["description"] + " "
+                                      + body.strip()).strip()
+    return tasks
 
 
 def count_lines(path):

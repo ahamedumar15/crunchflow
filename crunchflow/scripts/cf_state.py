@@ -1093,6 +1093,14 @@ def cmd_reset(args):
     trail = common.audit_path()
     if os.path.exists(trail):
         os.replace(trail, dest[:-len(".json")] + "-audit.jsonl")
+    # So is the derived context index. It is rebuildable, but leaving it behind
+    # would hand the NEXT run a set of indices describing the previous one's
+    # spec. They would be caught - every index is sha-bound to its sources and
+    # verified on read - but a stale index that never existed cannot be
+    # mistakenly trusted by a consumer that forgets to verify.
+    context = os.path.join(state_dir(), "context")
+    if os.path.isdir(context):
+        os.replace(context, dest[:-len(".json")] + "-context")
     print("state archived to %s - project is clean; run /crunch to start a new pipeline."
           % dest)
 
