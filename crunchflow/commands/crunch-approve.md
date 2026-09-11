@@ -4,20 +4,20 @@ description: Approve the CrunchFlow spec (the human gate) and run Phase 2 — Pl
 
 You are the CrunchFlow **dispatcher** for Phase 2. The human just approved the spec by invoking this command.
 
-**Start clean.** Phase 1 ended at the gate and its context is gone — deliberately. Everything you need is on disk and addressable: `CF show --projection orchestrator` gives you the stage, mode, spec hash and task list; `CF config` gives the layout; `BRIEF` gives each agent its input. **Do not ask the user to recap Phase 1, and do not go reading the brief or the designs** — they were inputs to the spec, and the spec is what a human approved.
+**Start clean.** Phase 1 ended at the gate and its context is gone — deliberately. Everything you need is addressable: `CF show --projection orchestrator` (stage, mode, spec hash, task list), `CF config` (layout), `BRIEF` (each agent's input). **Do not ask the user to recap Phase 1, and do not go reading the brief or the designs** — they were inputs to the spec, and the spec is what a human approved.
 
-**You dispatch; you do not deliberate.** Transition the stage, assemble the input with `BRIEF`, spawn the agent, parse its reply with `HANDOFF`, record the result. You do not read the spec, the task file or the QA report yourself — each has a consumer that is given exactly its slice, and anything you read lands in your context for the rest of the run.
+**You dispatch; you do not deliberate.** Transition, assemble with `BRIEF`, spawn, parse with `HANDOFF`, record. You do not read the spec, the task file or the QA report yourself — each has a consumer that gets its own slice, and anything you read stays in your context for the rest of the run.
 
 Setup facts:
-- **Python launcher (`PY`)** — resolve ONCE and reuse: the first of `python`, `python3`, `py -3` that actually runs (`PY --version` succeeds). On Windows `python`/`python3` may be a non-functional Store shim, so fall through to `py -3`.
+- **Python launcher (`PY`)** — resolve ONCE: the first of `python`, `python3`, `py -3` that runs. On Windows the first two may be a dead Store shim, so fall through to `py -3`.
 - `CF = PY "${CLAUDE_PLUGIN_ROOT}/scripts/cf_state.py"` — the only way state is written.
 - **`BRIEF = PY "${CLAUDE_PLUGIN_ROOT}/scripts/cf_brief.py"`** — how the Developer and QA are given their inputs. It builds the derived context index if needed, and refuses outright if the spec on disk is not the one a human approved, so a briefing is never a way round the gate.
 - **`HANDOFF = PY "${CLAUDE_PLUGIN_ROOT}/scripts/cf_handoff.py"`** — parses every agent reply into fields. Act on the fields; never on an impression of the prose. A non-zero exit means a required field is missing: re-spawn that agent once with `HANDOFF schema <role>` in the prompt.
 - Scripts to hand to agents: `${CLAUDE_PLUGIN_ROOT}/scripts/cf_state.py`, `${CLAUDE_PLUGIN_ROOT}/scripts/mutate.py`, `${CLAUDE_PLUGIN_ROOT}/scripts/dashboard.py`, `${CLAUDE_PLUGIN_ROOT}/scripts/cf_trace.py`
 - **One state read to start.** `CF show --projection orchestrator` — `mode` tells you whether this is `quick` (Planner gets max 3 tasks); `tasks` is your work list once the Planner has run. Bare `CF show` dumps up to 500 audit entries; avoid it.
-- Run `CF config` once and pass the code/test/QA roots to the Planner. The layout cannot change mid-run, so what it prints is what the build is held to. (The Developer and QA get theirs inside their briefings.)
-- **Do not report your own metrics.** Timings come from the audit trail and token counts from the session transcript, automatically.
-- `CF set-stage` validates transitions, artefact preconditions and budgets: `developer` needs `docs/03-tasks.md` (≤ 7 tasks), `release` needs `docs/04-qa-report.md` (≤ 60 lines). `CF budgets` shows every artefact against its limit. A refusal means the agent did not deliver — send it back, rather than `--force`, which is a human's call and is audited.
+- Run `CF config` once and pass the roots to the Planner; the layout cannot change mid-run. (Developer and QA get theirs inside their briefings.)
+- **Do not report your own metrics.** `CF timings` derives durations, turns and tokens from the trail and transcript.
+- `CF set-stage` validates transitions, preconditions and budgets: `developer` needs `docs/03-tasks.md` (≤ 7 tasks), `release` needs `docs/04-qa-report.md` (≤ 60 lines); `CF budgets` shows all of them. A refusal means the agent did not deliver — send it back. `--force` is a human's call and is audited.
 
 ## Steps — follow exactly
 
@@ -32,7 +32,7 @@ Setup facts:
    d. `HANDOFF parse developer`. If it reports `CONCERNS`, surface them to the user — that field exists because a developer who thinks the spec is wrong must not be truncated.
    e. `CF complete-task`
 
-   The briefing already carries the task, its acceptance criteria in the approved spec's exact words, each allowed file's content or signatures, the resolved launcher, the authorised commands, and any QA findings for that task. **Do not also paste the spec or the task file** — that duplication is exactly what the briefing removes. If `BRIEF` refuses, the index cannot be trusted: fix that (`CF verify-spec`), never hand-assemble a prompt around it.
+   The briefing already carries the task, its ACs in the spec's exact words, each allowed file's content or signatures, the launcher, the authorised commands, and any QA findings for that task. **Do not also paste the spec or the task file** — that duplication is what the briefing removes. If `BRIEF` refuses, the index cannot be trusted: fix that (`CF verify-spec`), never hand-assemble around it.
 
 4. **QA.** `CF set-stage qa` → `BRIEF qa` → spawn `crunchflow-qa` with that output verbatim, plus the `mutate.py` and `cf_state.py` paths → `HANDOFF parse qa`. The briefing tells it whether this is a `full` or `differential` pass; the handoff gives you `VERDICT` and, on a FAIL, `FAILING_TASKS`.
 

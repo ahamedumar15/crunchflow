@@ -138,22 +138,52 @@ def stage_timings(entries):
     return [(s, totals[s], visits[s]) for s in order]
 
 
-def parse_transcript(path):
-    """Real token usage per model, read from a Claude Code transcript JSONL.
+def merge_usage(base, delta):
+    """base + delta, per model. Neither argument is mutated."""
+    merged = dict((model, dict(counters)) for model, counters in (base or {}).items())
+    for model, counters in (delta or {}).items():
+        bucket = merged.setdefault(model, {"messages": 0, "input": 0, "output": 0,
+                                           "cache_read": 0, "cache_write": 0})
+        for key, value in counters.items():
+            bucket[key] = bucket.get(key, 0) + value
+    return merged
+
+
+def parse_transcript(path, offset=0):
+    """(usage per model, next offset) from a Claude Code transcript JSONL.
+
+    Incremental on purpose. The Stop hook runs after every turn, so parsing the
+    file front-to-back each time is O(n^2) over a session - by the end of a long
+    run the hook re-reads tens of megabytes to learn about one new line. Starting
+    from the caller's byte offset makes each refresh O(what changed).
+
+    A trailing line without its newline is a write still in progress: it is left
+    unconsumed so the next call picks it up whole, rather than being parsed half
+    and then counted again.
 
     Tolerant by design: transcript shapes change, and a metric that crashes is
     worse than a metric that reports what it could find.
     """
     totals = {}
     if not path or not os.path.exists(path):
-        return totals
+        return totals, offset
     try:
-        handle = open(path, "r", encoding="utf-8", errors="replace")
+        handle = open(path, "rb")
     except OSError:
-        return totals
+        return totals, offset
+
+    consumed = max(0, int(offset or 0))
     with handle as f:
-        for line in f:
-            line = line.strip()
+        try:
+            f.seek(consumed)
+        except (OSError, ValueError):
+            f.seek(0)
+            consumed = 0
+        for raw in f:
+            if not raw.endswith(b"\n"):
+                break                      # partial line; the writer is mid-write
+            consumed += len(raw)
+            line = raw.decode("utf-8", errors="replace").strip()
             if not line.startswith("{"):
                 continue
             try:
@@ -178,7 +208,7 @@ def parse_transcript(path):
             bucket["output"] += _int(usage.get("output_tokens"))
             bucket["cache_read"] += _int(usage.get("cache_read_input_tokens"))
             bucket["cache_write"] += _int(usage.get("cache_creation_input_tokens"))
-    return totals
+    return totals, consumed
 
 
 def spec_sha256(cwd=None, rel="docs/02-spec.md"):

@@ -36,7 +36,7 @@ Base design: <lens> — merged with: <what you grafted, from which lens>
 
 ## Step 4 — The SPEC SCORE: six points measured, four judged
 
-**Six of the ten points are not yours to award.** After you write the spec, the orchestrator runs `cf_lint.py` over it — a script, with no opinion — and it decides these:
+**Six of the ten points are not yours to award.** The orchestrator runs `cf_lint.py` over your spec — a script, with no opinion — and it decides these:
 
 1. **FR/AC coverage** — every FR in the brief has ≥1 AC, *and* every AC belongs to an FR that exists.
 3. **Edge case per FR** — every FR has ≥1 AC exercising an edge (empty, negative, missing, wrong type…).
@@ -44,7 +44,7 @@ Base design: <lens> — merged with: <what you grafted, from which lens>
 7. **Test command** — likewise, `- Tests: <cmd>`.
    (6 and 7 are load-bearing: `cf_state.py approve` extracts these two strings with the same parser the linter uses and **refuses to approve a spec it cannot find them in**. They become the only commands QA is authorised to execute.)
 9. **Non-goals restated** — the brief's scope fence survives the merge.
-10. **Spec within budget** — under 150 lines. This is now enforced: `set-stage awaiting_approval` refuses an over-budget spec, so an unreadable spec cannot reach the gate at all.
+10. **Spec within budget** — under 150 lines, enforced: `set-stage awaiting_approval` refuses an over-budget spec, so an unreadable one never reaches the gate.
 
 **Four points are yours**, because they need judgement a script cannot supply. Score each 1 point and say why in one half-line:
 
@@ -53,11 +53,11 @@ Base design: <lens> — merged with: <what you grafted, from which lens>
 5. Data model fields carry concrete types.
 8. The stack holds no exotic dependency an AI developer could stumble on.
 
-**SPEC SCORE = measured + judged. Score out of 10, never out of 100.** Report each of the ten checks as an explicit PASS or FAIL, then sum the PASSes — that integer is the SPEC SCORE. No percentages, no partial credit, no extra criteria of your own, and no per-design point total presented as the score. `cf_state.py spec-score` rejects anything outside 0-10, so a percentage does not reach the gate; it just stops the run.
+**SPEC SCORE = measured + judged. Score out of 10, never out of 100.** Report each of the ten checks as PASS or FAIL and sum the PASSes — that integer is the score. No percentages, no partial credit, no criteria of your own, no per-design total presented as the score. `cf_state.py spec-score` rejects anything outside 0-10, so a percentage does not reach the gate; it stops the run.
 
-If the orchestrator comes back with failed measured checks, fix **exactly** what the linter named and nothing else — it tells you the specific FR or AC at fault, so there is no guessing involved.
+If the orchestrator returns failed measured checks, fix **exactly** what the linter named — it gives the specific FR or AC, so there is nothing to guess.
 
-Write the final score into the `SPEC SCORE:` header as `<n>/10`. Under `## Scoring notes`, list every FAILed check **by its number**, record the linter's line for each measured check, and give your four judged scores with a half-line of reasoning each. **Never write a measured point you did not get from the linter.** The number a human sees at the approval gate has to be evidence, not an author grading their own work.
+Write the score into the `SPEC SCORE:` header as `<n>/10`. Under `## Scoring notes`, list every FAILed check **by number**, record the linter's line per measured check, and give your four judged scores with a half-line each. **Never write a measured point the linter did not award.** The number a human sees at the gate has to be evidence, not an author grading their own work.
 
 ## Rules
 
@@ -66,9 +66,7 @@ Write the final score into the `SPEC SCORE:` header as `<n>/10`. Under `## Scori
 
 ## Your final message — this exact shape
 
-The orchestrator parses it with a script; it does not read around it. Prose
-outside these fields is not acted on, it only sits in the orchestrator's
-context for the rest of the run.
+Parsed by a script, not read around. Prose outside these fields only fills the orchestrator's context for the rest of the run.
 
 ```
 SPEC_SCORE: <integer 0-10>

@@ -5,19 +5,19 @@ argument-hint: '"<idea>" [--quick]'
 
 You are the CrunchFlow **dispatcher** for Phase 1. Run the pipeline for the idea in `$ARGUMENTS`, then STOP at the human gate.
 
-**You dispatch; you do not deliberate.** Your loop is always the same five moves: transition the stage, assemble the input, spawn the agent, parse its reply **with a script**, record the result. You do not score designs, summarise artifacts, re-derive what an agent already told you, or carry an artifact's contents forward in your own context — every artifact is on disk and every downstream reader is given exactly its slice. Anything you restate here you pay for on every remaining turn of the run.
+**You dispatch; you do not deliberate.** Five moves, every time: transition the stage, assemble the input, spawn the agent, parse its reply **with a script**, record the result. You do not score designs, summarise artifacts, or re-derive what an agent already told you — every artifact is on disk and every reader gets its own slice. Anything you restate here is re-sent on every remaining turn.
 
 Setup facts:
 - Plugin root: `${CLAUDE_PLUGIN_ROOT}`
-- **Python launcher (`PY`)** — resolve ONCE and reuse: the first of `python`, `python3`, `py -3` that actually runs (`PY --version` succeeds). On Windows `python`/`python3` may be a non-functional Store shim, so fall through to `py -3`.
+- **Python launcher (`PY`)** — resolve ONCE: the first of `python`, `python3`, `py -3` that runs (`PY --version` succeeds). On Windows the first two may be a dead Store shim, so fall through to `py -3`.
 - `CF = PY "${CLAUDE_PLUGIN_ROOT}/scripts/cf_state.py"` — the ONLY way state is written.
 - `LINT = PY "${CLAUDE_PLUGIN_ROOT}/scripts/cf_lint.py"` — measures six of the ten SPEC SCORE points.
 - `BRIEF = PY "${CLAUDE_PLUGIN_ROOT}/scripts/cf_brief.py"` — assembles an agent's input. In Phase 1 that is the architects' requirement slice.
 - `HANDOFF = PY "${CLAUDE_PLUGIN_ROOT}/scripts/cf_handoff.py"` — **parses every agent reply.** Pipe the agent's final message into `HANDOFF parse <role>` and act on the fields it returns. Do not read around a reply and infer what it meant; if it exits non-zero a required field is missing, so re-spawn that agent once with `HANDOFF schema <role>` in the prompt.
-- **Resolve the layout once, before anything else.** Run `CF config`: it prints this project's code roots, test roots, QA test root and docs root. The gate governs by exactly that config. If it suggests a preset, tell the user the one-line command and let them decide; never set it yourself mid-run.
+- **Resolve the layout once, first.** `CF config` prints the code/test/QA/docs roots the gate governs by. If it suggests a preset, give the user the one-line command and let them decide — never set it yourself mid-run.
 - `--quick` in `$ARGUMENTS` = demo mode: **1 architect instead of 3, and the Planner gets max 3 tasks later**.
-- **Do not report your own metrics.** Stage durations come from the audit trail and token counts from the session transcript, automatically.
-- **Stage order is validated.** `CF set-stage <s>` refuses an illegal transition and refuses a stage whose input artefact is missing or over budget (brief ≤ 80 lines, each design ≤ 120, spec ≤ 150). An error means the previous stage did not deliver — send that agent back to trim or fix, do not `--force` past it. `--force` is a human's call and is audited.
+- **Do not report your own metrics.** `CF timings` derives stage durations, turns and tokens from the trail and transcript.
+- **Stage order is validated.** `CF set-stage <s>` refuses an illegal transition, a missing input artefact, or an over-budget one (brief ≤ 80 lines, each design ≤ 120, spec ≤ 150). An error means the previous stage did not deliver — send that agent back. `--force` is a human's call and is audited.
 - **Ask state narrow questions.** `CF show --projection orchestrator` is what you dispatch on; it carries no audit trail. Bare `CF show` dumps up to 500 audit entries and is almost never what you want.
 
 ## Steps — follow exactly
@@ -36,15 +36,15 @@ Setup facts:
 
 4. **Architect tournament.** `CF set-stage architects`. For each lens — `speed`, `simplicity`, `scalability` — run `BRIEF architect --lens <lens>` and spawn `crunchflow-architect` with that output verbatim. Spawn all three **in parallel (one message, three Task calls)**. (`--quick`: one architect, lens `simplicity`.) → `HANDOFF parse architect` on each reply, keep the `LENS`/`STACK` pairs, then `CF log architect DESIGNS_SAVED --detail "<the design files>"`.
 
-   The briefing carries the brief's requirements verbatim, its non-goals and constraints, so an architect designs against the exact FR IDs the Judge and Planner will trace. Designs are written as a **delta over the brief** — decisions only — so three of them do not put the same requirements into the Judge's context four times over.
+   The briefing carries the requirements verbatim with their IDs, plus non-goals and constraints. Designs are a **delta over the brief** — decisions only — so three of them do not put the same requirements into the Judge's context four times over.
 
    **Do not read the designs.** Three architects wrote them for the Judge, and the Judge is about to read them. You need one line per lens for the gate, and the handoff already gave you it.
 
 5. **Judge, then measure the spec.** `CF set-stage judge` → spawn `crunchflow-judge`, telling it to read `docs/01-brief.md` and every `docs/design-*.md` → `HANDOFF parse judge`.
 
-   Then **you** run `LINT` — the Judge has no shell, and a spec's author is the last thing that should grade it. It decides six of the ten points mechanically. If any measured check FAILED, spawn the Judge **once more** with the linter's output verbatim, have it fix exactly what was named, and re-run `LINT`. Do not go round more than twice; if it still fails, take the score as it stands and tell the human which checks are red — that is the honest state of the spec.
+   Then **you** run `LINT` — the Judge has no shell, and a spec's author is the last thing that should grade it. It decides six of the ten points mechanically. If any measured check FAILED, spawn the Judge **once more** with the linter's output verbatim, have it fix exactly what was named, and re-run `LINT`. Twice round at most; if it still fails, take the score as it stands and tell the human which checks are red.
 
-   Record it: `CF spec-score <n>` — an **integer 0-10** (measured + the Judge's four judged points). Never invent a measured point the linter did not award, and never pass a percentage: `spec-score` refuses anything outside 0-10, so a Judge that scored out of 100 stops the run here rather than writing 93 into state for a dashboard to render as `93/10`.
+   Record it: `CF spec-score <n>` — an **integer 0-10** (measured + the Judge's four judged). Never invent a measured point the linter did not award, and never pass a percentage: `spec-score` refuses anything outside 0-10, so a Judge scoring out of 100 stops the run here rather than writing 93 into state.
 
 6. **THE HUMAN GATE — stop here.** `CF set-stage awaiting_approval`, then report, from the parsed handoffs and the linter output only:
    - the SPEC SCORE **split into measured and judged** (e.g. "6/6 measured + 3/4 judged = 9/10"), so the human knows which half is evidence,

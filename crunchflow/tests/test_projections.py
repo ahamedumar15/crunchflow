@@ -133,29 +133,6 @@ class ProjectionTest(unittest.TestCase):
                     "spec_approved", "qa_loops", "mode", "idea"):
             self.assertIn(key, view)
 
-    def test_the_agent_projection_is_config_and_authorisation_only(self):
-        h.walk_to_awaiting_approval(self.cwd)
-        h.cf(self.cwd, "approve")
-        view = self.show("--projection", "agent")
-        self.assertEqual(view["approved_commands"]["boot"], "python src/app.py")
-        self.assertEqual(view["config"]["qa_test_root"], "tests/qa")
-        self.assertEqual(view["docs"]["spec"], "docs/02-spec.md")
-        for absent in ("idea", "audit", "audit_tail", "usage", "tasks", "spec_score"):
-            self.assertNotIn(absent, view,
-                             "the agent view carries '%s', which no briefing needs"
-                             % absent)
-
-    def test_the_agent_projection_carries_the_current_scope_lock(self):
-        h.walk_to_awaiting_approval(self.cwd)
-        h.cf(self.cwd, "approve")
-        h.write_doc(self.cwd, "docs/03-tasks.md", "## T1: x\n- **Covers:** FR-1\n")
-        h.cf(self.cwd, "set-stage", "developer")
-        h.cf(self.cwd, "start-task", "--id", "T1", "--title", "x",
-             "--files", "src/app.py,tests/test_app.py")
-        task = self.show("--projection", "agent")["current_task"]
-        self.assertEqual(task["id"], "T1")
-        self.assertIn("src/app.py", task["allowed_files"])
-
     def test_task_summaries_drop_per_task_bookkeeping(self):
         h.walk_to_awaiting_approval(self.cwd)
         h.cf(self.cwd, "approve")
@@ -177,7 +154,7 @@ class ProjectionTest(unittest.TestCase):
 
     def test_projections_survive_a_project_with_no_state_file(self):
         os.remove(os.path.join(self.cwd, STATE))
-        for name in ("orchestrator", "status", "agent"):
+        for name in ("orchestrator", "status"):
             view = self.show("--projection", name)
             self.assertFalse(view["pipeline_active"])
             self.assertEqual(view["stage"], "idle")
@@ -210,7 +187,7 @@ class ProjectionTest(unittest.TestCase):
     def test_show_never_mutates_state(self):
         before = h.read_state(self.cwd)
         for args in ((), ("--key", "stage"), ("--projection", "orchestrator"),
-                     ("--projection", "status"), ("--projection", "agent")):
+                     ("--projection", "status")):
             h.cf(self.cwd, "show", *args)
         self.assertEqual(before, h.read_state(self.cwd))
 

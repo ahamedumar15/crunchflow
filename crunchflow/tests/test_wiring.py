@@ -132,7 +132,11 @@ class ContextDisciplineTest(unittest.TestCase):
             (("agents", "analyst.md"), budgets["brief"]["lines"]),
             (("agents", "architect.md"), budgets["designs"]["lines"]),
             (("agents", "qa.md"), budgets["qa_report"]["lines"]),
-            (("skills", "spec-writing", "SKILL.md"), budgets["spec"]["lines"]),
+            # The spec budget is stated by the agent that must respect it, not
+            # by the skill — the skill deliberately restates no rule it does
+            # not own, so pointing this assertion at it would re-create the
+            # duplication it was written to prevent.
+            (("agents", "judge.md"), budgets["spec"]["lines"]),
         ):
             self.assertIn("%d lines" % limit, text_of(*parts),
                           "%s does not state its enforced budget" % "/".join(parts))
@@ -313,6 +317,41 @@ class DispatcherDisciplineTest(unittest.TestCase):
 
     def test_the_orchestrator_hands_release_the_trace_script(self):
         self.assertIn("cf_trace.py", self.approve)
+
+    def test_no_skill_restates_a_rubric_that_lives_somewhere_else(self):
+        """A rubric copied into two files is two rubrics as soon as one is
+        edited — and these two had already drifted: task-decomposition knew
+        nothing about the enforced 7-task cap or file affinity.
+
+        The skills load nondeterministically (nothing references them), so they
+        are the copy that goes stale unnoticed. They explain the reasoning; the
+        prompt and the linter hold the rules.
+        """
+        spec_skill = text_of("skills", "spec-writing", "SKILL.md")
+        task_skill = text_of("skills", "task-decomposition", "SKILL.md")
+
+        # The linter's measured checks must not be enumerated as a scoring list.
+        self.assertNotIn("## The ten checks", spec_skill)
+        for marker in ("1. Every requirement", "2. Every acceptance criterion",
+                       "3. Every requirement has at least one"):
+            self.assertNotIn(marker, spec_skill,
+                             "spec-writing restates the linter's rubric")
+
+        # planner.md owns the rules of the cut.
+        for marker in ("## Rules of the cut", "## Rules of the allowed-files list"):
+            self.assertNotIn(marker, task_skill,
+                             "task-decomposition restates the Planner's rules")
+
+        for text, name in ((spec_skill, "spec-writing"),
+                           (task_skill, "task-decomposition")):
+            self.assertIn("Where the rules live", text, name)
+            self.assertIn("not restated here", text, name)
+
+    def test_the_skills_point_at_the_files_that_actually_run(self):
+        self.assertIn("cf_lint.py", text_of("skills", "spec-writing", "SKILL.md"))
+        self.assertIn("judge.md", text_of("skills", "spec-writing", "SKILL.md"))
+        self.assertIn("planner.md",
+                      text_of("skills", "task-decomposition", "SKILL.md"))
 
     def test_no_command_asks_for_an_unbounded_state_dump(self):
         for text, name in ((self.crunch, "crunch.md"),

@@ -412,17 +412,69 @@ class ContextIndexTest(unittest.TestCase):
         self.assertEqual(by_name["Store.add"]["kind"], "method")
         self.assertEqual(by_name["create_app"]["doc"], "Build the app.")
 
-    def test_an_unparseable_language_is_recorded_honestly(self):
-        """A regex guess at signatures would be wrong in ways nothing
-        downstream could detect. Saying 'no parser' is the safe answer."""
+    def test_other_languages_are_matched_and_labelled_as_matched(self):
+        """Python is parsed; everything else is regex-matched. The difference
+        is recorded, because a reader told 'these are the functions' will not
+        think to check, and one told the list was matched will."""
         self.write_docs()
-        h.write_doc(self.cwd, "src/app.ts", "export function go(a: number) {}\n")
+        h.write_doc(self.cwd, "src/api.ts",
+                    "export interface Item { id: string }\n"
+                    "export async function createItem(body: Item) {\n"
+                    "  return body;\n"
+                    "}\n"
+                    "export class Store { }\n")
         index_cmd(self.cwd, "build")
         entry = next(f for f in self.load("symbols.json")["files"]
-                     if f["path"] == "src/app.ts")
+                     if f["path"] == "src/api.ts")
+        self.assertEqual(entry["metadata"]["parser"], "regex")
+        self.assertIn("approximation", entry["metadata"]["caveat"])
+        names = [s["name"] for s in entry["signatures"]]
+        self.assertEqual(names, ["Item", "createItem", "Store"])
+        self.assertEqual(entry["signatures"][1]["line"], 2)
+
+    def test_python_is_still_parsed_not_matched(self):
+        self.write_docs()
+        self.write_code()
+        index_cmd(self.cwd, "build")
+        entry = next(f for f in self.load("symbols.json")["files"]
+                     if f["path"] == "src/app.py")
+        self.assertEqual(entry["metadata"]["parser"], "ast")
+        self.assertNotIn("caveat", entry["metadata"])
+
+    def test_a_regex_map_carries_exact_line_numbers_and_no_end_line(self):
+        """A regex cannot know where a body ends, so it does not claim to."""
+        self.write_docs()
+        h.write_doc(self.cwd, "src/serve.go",
+                    "type Server struct { port int }\n"
+                    "func NewServer(port int) *Server { return nil }\n")
+        index_cmd(self.cwd, "build")
+        entry = next(f for f in self.load("symbols.json")["files"]
+                     if f["path"] == "src/serve.go")
+        signature = entry["signatures"][1]
+        self.assertEqual(signature["line"], 2)
+        self.assertIsNone(signature["end_line"])
+
+    def test_a_language_with_no_matcher_still_says_no_parser(self):
+        self.write_docs()
+        h.write_doc(self.cwd, "src/thing.sql", "SELECT 1;\n")
+        index_cmd(self.cwd, "build")
+        entry = next(f for f in self.load("symbols.json")["files"]
+                     if f["path"] == "src/thing.sql")
+        self.assertFalse(entry["metadata"]["parsed"])
+        self.assertIn("no parser", entry["metadata"]["reason"])
+
+    def test_a_file_whose_declarations_match_nothing_is_recorded_honestly(self):
+        """The map degrades rather than invents. A file the matcher cannot read
+        keeps its sha and line count and says it has no signatures — which is
+        the true statement, and leaves the developer to read it."""
+        self.write_docs()
+        h.write_doc(self.cwd, "src/data.ts", "// just a comment\nconst x = 1;\n")
+        index_cmd(self.cwd, "build")
+        entry = next(f for f in self.load("symbols.json")["files"]
+                     if f["path"] == "src/data.ts")
         self.assertFalse(entry["metadata"]["parsed"])
         self.assertEqual(entry["signatures"], [])
-        self.assertIn("no parser", entry["metadata"]["reason"])
+        self.assertIn("no declarations matched", entry["metadata"]["reason"])
         self.assertTrue(entry["sha256"])
 
     def test_a_python_file_that_does_not_parse_is_not_guessed_at(self):

@@ -128,10 +128,19 @@ def file_view(entry, base):
                     "sha256": entry.get("sha256"), "content": text}
 
     if parsed and entry.get("signatures"):
+        metadata = entry.get("metadata") or {}
+        note = "large file - signatures only; read the line ranges you need"
+        if metadata.get("parser") == "regex":
+            # Say so. A developer told "these are the functions" will not think
+            # to check; one told the list was matched rather than parsed will.
+            note += (". These were matched by regex, not parsed: the line "
+                     "numbers are exact but the list may miss a declaration, "
+                     "so read the source before assuming something is absent")
         return {"path": path, "mode": "symbols", "lines": entry.get("lines"),
                 "sha256": entry.get("sha256"),
                 "signatures": entry["signatures"],
-                "note": "large file - signatures only; read the line ranges you need"}
+                "parser": metadata.get("parser", "ast"),
+                "note": note}
 
     # Large and unparseable: a regex guess at its shape would be wrong in ways
     # nothing downstream could detect, and inlining thousands of lines would

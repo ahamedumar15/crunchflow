@@ -564,6 +564,80 @@ def python_symbols(text):
     return signatures, sorted(imports)
 
 
+# --- polyglot signatures ---------------------------------------------------
+# Python is parsed with `ast`, which is exact. Everything else is matched by
+# regex, which is not - so a regex-derived map is LABELLED as one
+# (`metadata.parser == "regex"`) and carries line numbers, so a reader that
+# needs certainty can go and read the range rather than trust the summary.
+#
+# The alternative shipped previously was to say "no parser" and hand over
+# nothing, which meant the developer read the whole file instead. A labelled
+# approximation with line numbers beats a full cold read; an UNlabelled one
+# would be worse than both, because nothing downstream could tell the
+# difference.
+
+DECLARATION_RES = {
+    "javascript": [
+        (re.compile(r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)\s*\(([^)]*)\)"), "function"),
+        (re.compile(r"^\s*(?:export\s+)?class\s+([A-Za-z_$][\w$]*)"), "class"),
+        (re.compile(r"^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?\(([^)]*)\)\s*=>"), "function"),
+    ],
+    "typescript": [
+        (re.compile(r"^\s*(?:export\s+)?(?:default\s+)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)\s*\(([^)]*)\)"), "function"),
+        (re.compile(r"^\s*(?:export\s+)?(?:abstract\s+)?class\s+([A-Za-z_$][\w$]*)"), "class"),
+        (re.compile(r"^\s*(?:export\s+)?interface\s+([A-Za-z_$][\w$]*)"), "interface"),
+        (re.compile(r"^\s*(?:export\s+)?type\s+([A-Za-z_$][\w$]*)\s*="), "type"),
+        (re.compile(r"^\s*(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s*)?\(([^)]*)\)\s*=>"), "function"),
+    ],
+    "java": [
+        (re.compile(r"^\s*(?:public|protected|private)?\s*(?:static\s+|final\s+|abstract\s+)*(?:class|interface|enum|record)\s+([A-Za-z_$][\w$]*)"), "class"),
+        (re.compile(r"^\s*(?:public|protected|private)\s+(?:static\s+|final\s+|synchronized\s+|abstract\s+)*[\w<>\[\],.\s?]+\s+([A-Za-z_$][\w$]*)\s*\(([^)]*)\)"), "method"),
+    ],
+    "go": [
+        (re.compile(r"^func\s+(?:\([^)]*\)\s*)?([A-Za-z_][\w]*)\s*\(([^)]*)\)"), "function"),
+        (re.compile(r"^type\s+([A-Za-z_][\w]*)\s+(?:struct|interface)\b"), "type"),
+    ],
+    "ruby": [
+        (re.compile(r"^\s*def\s+([A-Za-z_][\w?!]*)\s*(?:\(([^)]*)\))?"), "method"),
+        (re.compile(r"^\s*class\s+([A-Za-z_][\w:]*)"), "class"),
+    ],
+}
+LANGUAGE_BY_EXTENSION = {
+    ".js": "javascript", ".jsx": "javascript", ".mjs": "javascript",
+    ".cjs": "javascript", ".ts": "typescript", ".tsx": "typescript",
+    ".java": "java", ".go": "go", ".rb": "ruby",
+}
+
+
+def regex_symbols(text, language):
+    """[signature] matched line by line. An approximation, labelled as one."""
+    patterns = DECLARATION_RES.get(language) or []
+    out = []
+    for number, line in enumerate((text or "").splitlines(), start=1):
+        if len(line) > 400:
+            continue                      # minified or generated; not a source line
+        for pattern, kind in patterns:
+            match = pattern.match(line)
+            if not match:
+                continue
+            name = match.group(1)
+            args = ""
+            if match.lastindex and match.lastindex >= 2:
+                args = re.sub(r"\s+", " ", (match.group(2) or "").strip())
+            out.append({
+                "name": name,
+                "kind": kind,
+                "line": number,
+                "end_line": None,         # regex cannot know where a body ends
+                "signature": ("%s %s(%s)" % (kind, name, args) if args or
+                              kind in ("function", "method")
+                              else "%s %s" % (kind, name)),
+                "doc": "",
+            })
+            break
+    return out
+
+
 def first_line(doc):
     if not doc:
         return ""
@@ -618,7 +692,10 @@ def build_symbols(base, config):
             size = os.path.getsize(full)
         except OSError:
             size = 0
-        if extension == ".py" and size <= MAX_PARSE_BYTES:
+        language = LANGUAGE_BY_EXTENSION.get(extension)
+        if size > MAX_PARSE_BYTES:
+            entry["metadata"]["reason"] = "larger than %d bytes" % MAX_PARSE_BYTES
+        elif extension == ".py":
             text = common.read_text(full)
             signatures, imports = python_symbols(text or "")
             if signatures is None:
@@ -626,14 +703,24 @@ def build_symbols(base, config):
             else:
                 entry["signatures"] = signatures
                 entry["metadata"] = {"language": "python", "parsed": True,
-                                     "imports": imports,
+                                     "parser": "ast", "imports": imports,
                                      "symbol_count": len(signatures)}
-        elif size > MAX_PARSE_BYTES:
-            entry["metadata"]["reason"] = "larger than %d bytes" % MAX_PARSE_BYTES
+        elif language:
+            # Matched, not parsed. The map is labelled `parser: regex` and every
+            # entry carries a line number, so a reader needing certainty reads
+            # the source. An unlabelled approximation would be worse than none.
+            signatures = regex_symbols(common.read_text(full) or "", language)
+            if signatures:
+                entry["signatures"] = signatures
+                entry["metadata"] = {"language": language, "parsed": True,
+                                     "parser": "regex",
+                                     "symbol_count": len(signatures),
+                                     "caveat": "matched by regex, not parsed - "
+                                               "line numbers are exact, the rest "
+                                               "is an approximation"}
+            else:
+                entry["metadata"]["reason"] = "no declarations matched"
         else:
-            # No parser for this language. Recording sha and line count and
-            # saying so is honest; a regex guess at signatures would produce a
-            # map that is wrong in ways nothing downstream could detect.
             entry["metadata"]["reason"] = "no parser for this language"
         files.append(entry)
 

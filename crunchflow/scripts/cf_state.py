@@ -27,7 +27,7 @@ Usage:
   python cf_state.py govern --intent "..." [--scope src/api,tests/api]
   python cf_state.py govern-end                   # close a governed session
   python cf_state.py show [--key stage]
-  python cf_state.py show --projection orchestrator|status|agent [--audit-tail N]
+  python cf_state.py show --projection orchestrator|status [--audit-tail N]
   python cf_state.py budgets                      # artifacts vs their budgets
   python cf_state.py config [--preset node|java|go|python] [--detect]
                             [--code-roots a,b] [--test-roots c] ...
@@ -106,6 +106,7 @@ approvable in the first place.)"""
 MIN_SPEC_LINES = 10     # a spec a human can meaningfully approve
 MAX_QA_LOOPS = 3
 MAX_AUDIT = 500         # display window in state.json; the real trail is audit.jsonl
+MAX_USAGE_HISTORY = 200  # usage snapshots kept for per-stage turn accounting
 MAX_FILE_REQUESTS = 3   # scope extensions per task before a human must step in
 MAX_SESSION_REQUESTS = 5  # a session is longer-lived than a task, so slightly looser
 LOCK_TIMEOUT = 10.0
@@ -551,7 +552,7 @@ def cmd_init(args):
 # never a removed one. Nothing here changes what is recorded - only what is
 # handed to a model that asked a narrow question.
 
-PROJECTIONS = ("orchestrator", "status", "agent")
+PROJECTIONS = ("orchestrator", "status")
 DEFAULT_AUDIT_TAIL = 10
 
 
@@ -578,20 +579,6 @@ def project(state, name, audit_tail=DEFAULT_AUDIT_TAIL):
         "pipeline_active": bool(state.get("pipeline_active")),
         "current_task": task_summary(state.get("current_task")),
     }
-    if name == "agent":
-        # What a briefing needs and nothing else: where code lives, what a
-        # human authorised to be executed, and the scope this task is locked
-        # to. No idea text, no trail, no usage, no task history.
-        config = common.load_config()
-        agent_view = dict(common_fields)
-        agent_view.update({
-            "config": config,
-            "docs": common.doc_paths(config),
-            "approved_commands": state.get("approved_commands") or {},
-            "spec_approved": bool(state.get("spec_approved")),
-        })
-        return agent_view
-
     view = dict(common_fields)
     view.update({
         "mode": state.get("mode"),
@@ -1076,17 +1063,59 @@ def cmd_qa_loop(_args):
     print("QA heal loop %d/%d" % (n, MAX_QA_LOOPS))
 
 
+def stage_turns(state):
+    """{stage: (turns, tokens)} from consecutive usage snapshots.
+
+    A snapshot records the running totals and the stage that was current when
+    it was taken, so the growth between two snapshots is the work done while
+    the earlier one's stage was running. Turn counts were the one thing the
+    pipeline never measured about itself - every throughput claim about it was
+    inferred from structure rather than read off a run.
+    """
+    history = (state or {}).get("usage_history") or []
+    rows = {}
+    for previous, current in zip(history, history[1:]):
+        turns = current.get("messages", 0) - previous.get("messages", 0)
+        tokens = current.get("tokens", 0) - previous.get("tokens", 0)
+        if turns <= 0 and tokens <= 0:
+            continue
+        stage = previous.get("stage", "idle")
+        seen_turns, seen_tokens = rows.get(stage, (0, 0))
+        rows[stage] = (seen_turns + max(0, turns), seen_tokens + max(0, tokens))
+    return rows
+
+
 def cmd_timings(_args):
-    """Measured, not self-reported: durations derived from audit timestamps."""
+    """Measured, not self-reported: durations from audit timestamps, turns and
+    tokens from transcript snapshots. Nothing here is a model's estimate."""
     state = load()
     rows = common.stage_timings(common.read_audit(state=state))
     if not rows:
         print("no stage transitions recorded yet.")
         return
+    turns = stage_turns(state)
+    has_turns = bool(turns)
+    header = "%-18s %7s %7s %9s" if has_turns else "%-18s %7s"
+    if has_turns:
+        print(header % ("stage", "seconds", "turns", "tokens"))
     for stage, seconds, visits in rows:
         extra = "  (%d visits)" % visits if visits > 1 else ""
-        print("%-18s %5ds%s" % (stage, seconds, extra))
-    print("%-18s %5ds  total" % ("ALL", sum(r[1] for r in rows)))
+        if has_turns:
+            stage_turn_count, stage_tokens = turns.get(stage, (0, 0))
+            print("%-18s %6ds %7s %9s%s"
+                  % (stage, seconds, stage_turn_count or "-",
+                     stage_tokens or "-", extra))
+        else:
+            print("%-18s %6ds%s" % (stage, seconds, extra))
+    total_turns = sum(t for t, _ in turns.values())
+    total_tokens = sum(k for _, k in turns.values())
+    if has_turns:
+        print("%-18s %6ds %7d %9d  total"
+              % ("ALL", sum(r[1] for r in rows), total_turns, total_tokens))
+    else:
+        print("%-18s %6ds  total" % ("ALL", sum(r[1] for r in rows)))
+        print("(no turn counts yet - they accumulate as the Stop hook refreshes "
+              "usage)")
 
 
 def cmd_usage(args):
@@ -1114,22 +1143,43 @@ def cmd_usage(args):
             return  # a Stop hook must never shout at the user
         sys.exit("cf_state: no transcript path known (the gate records one once it runs).")
 
-    totals = common.parse_transcript(path)
     state = load()
     if state is None:
         if from_hook:
             return
         sys.exit("cf_state: no active pipeline (.crunchflow/state.json missing).")
+
+    # Resume where the last refresh stopped. The cursor is bound to the
+    # transcript it was taken from: a new session means a new file, and
+    # carrying an offset across would skip that file's opening messages.
+    cursor = state.get("usage_cursor") or {}
+    resuming = cursor.get("path") == path
+    offset = int(cursor.get("offset") or 0) if resuming else 0
+    delta, next_offset = common.parse_transcript(path, offset)
+    totals = common.merge_usage(state.get("usage") if resuming else {}, delta)
+
     if not totals:
         if from_hook:
             return
         print("no usage records found in %s" % path)
         return
+
     state["usage"] = totals
     state["usage_source"] = path
+    state["usage_cursor"] = {"path": path, "offset": next_offset}
     tokens = sum(v["input"] + v["output"] for v in totals.values())
-    audit(state, "harness", "USAGE",
-          "%d model(s), %d billed tokens (measured from transcript)" % (len(totals), tokens))
+    messages = sum(v["messages"] for v in totals.values())
+    # A snapshot per refresh, tagged with the stage that was running. Consecutive
+    # snapshots differ by the work done in between, which is what turns per stage
+    # is: the pipeline measured its own tokens but never its own turn count.
+    history = state.setdefault("usage_history", [])
+    history.append({"ts": now(), "stage": state.get("stage", "idle"),
+                    "messages": messages, "tokens": tokens})
+    state["usage_history"] = history[-MAX_USAGE_HISTORY:]
+    if delta:
+        audit(state, "harness", "USAGE",
+              "%d model(s), %d billed tokens (measured from transcript)"
+              % (len(totals), tokens))
     save(state)
     for model, v in sorted(totals.items()):
         print("%-28s %5d msgs  in %8d  out %8d  cache_r %8d  cache_w %8d"
@@ -1207,8 +1257,8 @@ def main():
     view = s.add_mutually_exclusive_group()
     view.add_argument("--key", help="one top-level key of the raw state, as JSON")
     view.add_argument("--projection", choices=PROJECTIONS,
-                      help="a bounded view: orchestrator (no audit), status "
-                           "(+ the audit tail), agent (config and authorised commands)")
+                      help="a bounded view: orchestrator (no audit) or "
+                           "status (+ the audit tail and event counts)")
     s.add_argument("--audit-tail", type=int, default=DEFAULT_AUDIT_TAIL,
                    help="entries the 'status' projection includes (default %d; 0 for "
                         "none). The full trail is always audit.jsonl."
