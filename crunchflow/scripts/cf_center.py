@@ -539,6 +539,30 @@ def write(out=DEFAULT_OUT, cwd=None, live=False):
     return path
 
 
+def make_server(address, handler):
+    """The localhost server, with no name lookup in the way of listen().
+
+    http.server's own server_bind() calls socket.getfqdn() on the bind address
+    to fill in server_name, and TCPServer runs server_bind() BEFORE
+    server_activate() calls listen(). On a host whose resolver is slow to
+    reverse 127.0.0.1 - a CI runner with no entry for it, say - the port stays
+    shut for the whole lookup and the dashboard looks like it never started.
+
+    We never use server_name: the page is served from one route and the model
+    from another, and neither builds an absolute URL. So we bind the socket
+    and skip the question.
+    """
+    import socketserver
+    from http.server import ThreadingHTTPServer
+
+    class LocalServer(ThreadingHTTPServer):
+        def server_bind(self):                # noqa: N802 - stdlib's spelling
+            socketserver.TCPServer.server_bind(self)
+            self.server_name, self.server_port = self.server_address[:2]
+
+    return LocalServer(address, handler)
+
+
 def serve(port=DEFAULT_PORT, cwd=None):
     """A read-only localhost server. Two routes, no writes, no other paths.
 
@@ -546,7 +570,7 @@ def serve(port=DEFAULT_PORT, cwd=None):
     the project directory. `/` renders the page and `/api/model` returns the
     event model. Bound to 127.0.0.1 so it is not reachable off the machine.
     """
-    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from http.server import BaseHTTPRequestHandler
     from urllib.parse import urlparse, parse_qs
 
     base = cwd or os.getcwd()
@@ -581,7 +605,7 @@ def serve(port=DEFAULT_PORT, cwd=None):
         def log_message(self, *_args):
             pass                              # a dashboard should not spam a terminal
 
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server = make_server(("127.0.0.1", port), Handler)
     # ASCII only: a Windows console is cp1252 by default, and a dashboard that
     # crashes on its own startup banner is a poor advertisement for governance.
     print("CrunchFlow Command Center  ->  http://127.0.0.1:%d" % port)

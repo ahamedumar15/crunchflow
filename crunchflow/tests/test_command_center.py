@@ -31,6 +31,7 @@ CENTER = os.path.join(h.ROOT, "scripts", "cf_center.py")
 INDEX = os.path.join(h.ROOT, "scripts", "cf_index.py")
 
 sys.path.insert(0, os.path.join(h.ROOT, "scripts"))
+import cf_center  # noqa: E402
 import cf_common  # noqa: E402
 import cf_events  # noqa: E402
 
@@ -287,6 +288,25 @@ class ServerSafetyTest(unittest.TestCase):
         self.assertIn("BaseHTTPRequestHandler", source)
         self.assertIn("send_error(404)", source)
 
+    def test_binding_the_server_never_waits_on_reverse_dns(self):
+        """http.server's own server_bind calls socket.getfqdn() on the bind
+        address, and TCPServer runs it BEFORE listen(). On a host whose
+        resolver is slow to reverse 127.0.0.1 the port therefore stays shut
+        for as long as the lookup takes, and the server looks like it never
+        came up. We never use the name - and a tool that fetches no fonts and
+        no CDN should not be doing DNS at startup either.
+        """
+        from http.server import BaseHTTPRequestHandler
+        looked_up = []
+        original = socket.getfqdn
+        socket.getfqdn = lambda *args: (looked_up.append(args), original(*args))[1]
+        self.addCleanup(setattr, socket, "getfqdn", original)
+
+        server = cf_center.make_server(("127.0.0.1", free_port()),
+                                       BaseHTTPRequestHandler)
+        self.addCleanup(server.server_close)
+        self.assertEqual(looked_up, [], "binding did a reverse-DNS lookup")
+
     def test_it_defines_no_write_verbs(self):
         with open(CENTER, encoding="utf-8") as f:
             source = f.read()
@@ -437,6 +457,27 @@ class AutostartTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         return result
 
+    def assert_came_up(self):
+        """Fail with the child's own words, not just "it did not come up".
+
+        --autostart sends the child's output to DEVNULL by design, so when the
+        server dies there is nothing left to read and a CI log says only that
+        a port stayed shut. Re-running it in the foreground costs one
+        subprocess on a path that has already failed, and turns that into a
+        traceback - or, if it stays up, into proof that the spawn is at fault
+        rather than the server.
+        """
+        if listening(self.port):
+            return
+        try:
+            probe = subprocess.run(
+                [sys.executable, CENTER, "--serve", "--port", str(self.port)],
+                cwd=self.cwd, capture_output=True, text=True, timeout=15)
+            detail = probe.stderr.strip() or probe.stdout.strip() or "(silent)"
+        except subprocess.TimeoutExpired:
+            detail = "but it stays up in the foreground - the spawn is at fault"
+        self.fail("no server on port %d: %s" % (self.port, detail))
+
     def pidfile(self):
         return os.path.join(self.cwd, ".crunchflow", "command-center.pid")
 
@@ -481,7 +522,7 @@ class AutostartTest(unittest.TestCase):
     def test_it_serves_the_live_event_model_and_stop_shuts_it_down(self):
         self.enable()
         self.start()
-        self.assertTrue(listening(self.port), "no server came up")
+        self.assert_came_up()
         with urllib.request.urlopen(
                 "http://127.0.0.1:%d/api/model" % self.port, timeout=5) as response:
             model = json.loads(response.read().decode("utf-8"))
@@ -495,7 +536,7 @@ class AutostartTest(unittest.TestCase):
     def test_a_second_session_shares_the_server_the_first_one_started(self):
         self.enable()
         self.start()
-        self.assertTrue(listening(self.port))
+        self.assert_came_up()
         with open(self.pidfile(), encoding="utf-8") as f:
             first = f.read().strip()
 
@@ -516,7 +557,7 @@ class AutostartTest(unittest.TestCase):
                     before[path] = f.read()
 
         self.start()
-        self.assertTrue(listening(self.port))
+        self.assert_came_up()
         with urllib.request.urlopen(
                 "http://127.0.0.1:%d/" % self.port, timeout=5) as response:
             self.assertIn(b"CrunchFlow Command Center", response.read())
