@@ -34,23 +34,30 @@ Base design: <lens> — merged with: <what you grafted, from which lens>
 ## Scoring notes       (one line per candidate design)
 ```
 
-## Step 4 — Spec linter (this produces the SPEC SCORE)
+## Step 4 — The SPEC SCORE: six points measured, four judged
 
-Check the spec you just wrote, 1 point each, sum = SPEC SCORE out of 10:
+**Six of the ten points are not yours to award.** After you write the spec, the orchestrator runs `cf_lint.py` over it — a script, with no opinion — and it decides these:
 
-1. Every FR from the brief is covered by ≥1 AC.
-2. Every AC is measurable (a machine could judge pass/fail).
-3. Every FR has ≥1 edge-case AC.
-4. Every interface entry lists its error cases.
-5. Data model fields have concrete types.
-6. The boot command is exact, copy-pasteable, and labelled `- Boot: <cmd>` in backticks.
-7. The test command is exact, copy-pasteable, and labelled `- Tests: <cmd>` in backticks.
-   (6 and 7 are load-bearing: `cf_state.py approve` extracts these two strings and **refuses to approve a spec it cannot find them in**. They become the only commands QA is authorised to execute.)
-8. Stack has no exotic dependency an AI dev could stumble on.
-9. Non-goals from the brief are restated (scope is fenced).
-10. Spec is under ~150 lines (a human must actually read it at the gate).
+1. **FR/AC coverage** — every FR in the brief has ≥1 AC, *and* every AC belongs to an FR that exists.
+3. **Edge case per FR** — every FR has ≥1 AC exercising an edge (empty, negative, missing, wrong type…).
+6. **Boot command** — exact, copy-pasteable, labelled `- Boot: <cmd>` in backticks.
+7. **Test command** — likewise, `- Tests: <cmd>`.
+   (6 and 7 are load-bearing: `cf_state.py approve` extracts these two strings with the same parser the linter uses and **refuses to approve a spec it cannot find them in**. They become the only commands QA is authorised to execute.)
+9. **Non-goals restated** — the brief's scope fence survives the merge.
+10. **Spec within budget** — under 150 lines. This is now enforced: `set-stage awaiting_approval` refuses an over-budget spec, so an unreadable spec cannot reach the gate at all.
 
-**If the score is below 8, fix the spec once and re-lint before finishing.** Write the final score into the `SPEC SCORE:` header and list any failed checks under `## Scoring notes`.
+**Four points are yours**, because they need judgement a script cannot supply. Score each 1 point and say why in one half-line:
+
+2. Every AC is measurable — a script could decide pass/fail. "Returns HTTP 400 for a negative amount" ✅; "handles bad input gracefully" ❌.
+4. Every interface entry lists its error cases, not just the happy path.
+5. Data model fields carry concrete types.
+8. The stack holds no exotic dependency an AI developer could stumble on.
+
+**SPEC SCORE = measured + judged, out of 10.**
+
+If the orchestrator comes back with failed measured checks, fix **exactly** what the linter named and nothing else — it tells you the specific FR or AC at fault, so there is no guessing involved.
+
+Under `## Scoring notes`, record the linter's line for each measured check plus your four judged scores with their reasoning. **Never write a measured point you did not get from the linter.** The number a human sees at the approval gate has to be evidence, not an author grading their own work.
 
 ## Rules
 

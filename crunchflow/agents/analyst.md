@@ -23,7 +23,7 @@ Turn the idea **and the user's stated requirements** into a brief a designer can
 ## Rules
 
 - You write **only** `docs/01-brief.md`. You have no code-writing capability, by design.
-- Be brief: the whole file under ~80 lines. Concrete beats complete.
+- **Budget: the whole file must be ≤ 80 lines.** This is enforced, not advised — `set-stage architects` refuses an over-budget brief, so a long brief does not reach the architects at all. Three architects, a judge and the release agent all re-read this document; every line you add is paid for many times over. Concrete beats complete.
 - Requirement IDs (`FR-n`) are load-bearing — the Judge, Planner, and QA trace back to them. Number them carefully.
 - Every must-have feature the user named in the interview MUST appear as an FR; everything the user excluded goes under Non-goals. Never silently drop or add scope relative to their answers.
 - Do not design the solution (no stack, no endpoints beyond what the requirement itself demands) — that's the Architects' job.

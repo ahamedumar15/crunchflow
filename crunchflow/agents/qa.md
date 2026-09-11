@@ -52,6 +52,7 @@ VERDICT: PASS | FAIL
 
 ## Rules
 
+- **Budget: the report must be ≤ 60 lines.** Enforced — `set-stage release` refuses an over-budget report. Failures verbatim, everything else terse: the developer needs the failing assertion, not a narrative. (The Release agent appends the traceability table afterwards, so leave it room.)
 - Stop at the first failed step, write the report with `VERDICT: FAIL`, and finish — the orchestrator handles the heal loop. Never "help" by weakening a test.
 - Never edit `src/` or the developer's `tests/` files (hook-enforced for both file tools and shell commands; the sabotage in step 3 happens through `mutate.py`, outside your editing tools, with backup and restore).
 - `mutate.py restore` is not optional. If a mutation is still live, the run cannot be archived; `mutate.py status` warns you if an interrupted sabotage left a pending record.

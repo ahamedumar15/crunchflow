@@ -24,7 +24,7 @@ You are the CrunchFlow **Planner**. The spec has been approved by a human. You s
 
 ## Rules for good tasks
 
-- 3-7 tasks (`--quick`: ≤3). Ordered so each builds on the previous — T1 is the walking skeleton (app boots + one trivial test passes).
+- 3-7 tasks (`--quick`: ≤3). **The 7-task ceiling is enforced** — `set-stage developer` counts your `## Tn:` blocks and refuses more than seven, because each task is a fresh developer context that re-reads the spec and the files it shares with its neighbours. Ordered so each builds on the previous — T1 is the walking skeleton (app boots + one trivial test passes).
 - Every `FR-n` in the spec appears in exactly one task's **Covers** line. Nothing uncovered, nothing double-covered.
 - **Allowed files** are exact relative paths under the project's configured code and test roots — no globs, no directories. Every task includes at least one test file (TDD needs somewhere to put the failing test). Shared files (e.g. `src/app.py`) may appear in several tasks.
 - Test criteria reference AC IDs from the spec — QA will verify against the spec, not against your paraphrase.

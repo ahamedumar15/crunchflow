@@ -27,6 +27,8 @@ Usage:
   python cf_state.py govern --intent "..." [--scope src/api,tests/api]
   python cf_state.py govern-end                   # close a governed session
   python cf_state.py show [--key stage]
+  python cf_state.py show --projection orchestrator|status|agent [--audit-tail N]
+  python cf_state.py budgets                      # artifacts vs their budgets
   python cf_state.py config [--preset node|java|go|python] [--detect]
                             [--code-roots a,b] [--test-roots c] ...
   python cf_state.py set-stage <stage> [--force]
@@ -224,16 +226,30 @@ def require_pipeline():
 
 
 def check_precondition(stage):
-    """None if the stage may start, else the reason it may not."""
+    """None if the stage may start, else the reason it may not.
+
+    Two gates, in order: the previous stage's artifact must EXIST, and it must
+    be inside its budget. Existence stops a stage building on an intention;
+    the budget stops one document inflating every stage downstream of it, since
+    each of them re-reads it once per agent turn.
+    """
     rule = PRECONDITION_ARTIFACTS.get(stage)
     if not rule:
         return None
     key, description = rule
-    pattern = common.doc_paths(common.load_config())[key]
-    if glob.glob(os.path.join(os.getcwd(), *pattern.split("/"))):
-        return None
-    return ("stage '%s' needs %s first - %s does not exist. The pipeline builds on "
-            "artifacts, not on intentions." % (stage, description, pattern))
+    config = common.load_config()
+    pattern = common.doc_paths(config)[key]
+    if not glob.glob(os.path.join(os.getcwd(), *pattern.split("/"))):
+        return ("stage '%s' needs %s first - %s does not exist. The pipeline builds "
+                "on artifacts, not on intentions." % (stage, description, pattern))
+    overruns = common.check_budget(key, config=config)
+    if overruns:
+        return ("stage '%s' is blocked by an artifact budget: %s. Every downstream "
+                "agent re-reads this document, so an oversized one inflates the whole "
+                "run, not just this stage. Trim it - or if the size is genuinely "
+                "justified, 'set-stage %s --force' proceeds and is audited."
+                % (stage, "; ".join(overruns), stage))
+    return None
 
 
 def normalize_rel(raw):
@@ -521,12 +537,152 @@ def cmd_init(args):
     print("pipeline initialized (%s mode): %s" % (state["mode"], args.idea))
 
 
+# --- state projections -----------------------------------------------------
+# `show` used to have exactly one shape: the whole of state.json, audit window
+# and all. state["audit"] holds up to MAX_AUDIT entries at ~150 bytes each, so
+# a status check late in a run injected roughly 19k tokens of trail into a
+# prompt in order to display the last ten lines of it - and it landed in the
+# orchestrator's context, which is re-sent on every turn that follows.
+#
+# The trail is not the problem; loading all of it to read the end of it is. So
+# `show` now answers three named questions as well as the unbounded one. The
+# full dump stays exactly as it was (bare `show`, and `show --key`) because
+# scripts and older prompts depend on it: a projection is an additional way in,
+# never a removed one. Nothing here changes what is recorded - only what is
+# handed to a model that asked a narrow question.
+
+PROJECTIONS = ("orchestrator", "status", "agent")
+DEFAULT_AUDIT_TAIL = 10
+
+
+def task_summary(task):
+    """The fields an orchestrator actually dispatches on."""
+    if not isinstance(task, dict):
+        return None
+    return {key: task.get(key) for key in ("id", "title", "status", "allowed_files")}
+
+
+def session_summary(state):
+    """A governed session without its per-write bookkeeping."""
+    session = session_of(state)
+    if not session:
+        return None
+    return {key: session.get(key)
+            for key in ("active", "intent", "scope", "file_requests", "started")}
+
+
+def project(state, name, audit_tail=DEFAULT_AUDIT_TAIL):
+    """One named view of the state. Never includes the audit unless asked."""
+    common_fields = {
+        "stage": state.get("stage", "idle"),
+        "pipeline_active": bool(state.get("pipeline_active")),
+        "current_task": task_summary(state.get("current_task")),
+    }
+    if name == "agent":
+        # What a briefing needs and nothing else: where code lives, what a
+        # human authorised to be executed, and the scope this task is locked
+        # to. No idea text, no trail, no usage, no task history.
+        config = common.load_config()
+        agent_view = dict(common_fields)
+        agent_view.update({
+            "config": config,
+            "docs": common.doc_paths(config),
+            "approved_commands": state.get("approved_commands") or {},
+            "spec_approved": bool(state.get("spec_approved")),
+        })
+        return agent_view
+
+    view = dict(common_fields)
+    view.update({
+        "mode": state.get("mode"),
+        "idea": state.get("idea"),
+        "spec_approved": bool(state.get("spec_approved")),
+        "spec_sha256": state.get("spec_sha256"),
+        "spec_score": state.get("spec_score"),
+        "spec_lint": state.get("spec_lint"),
+        "qa_loops": state.get("qa_loops", 0),
+        "tasks": [task_summary(t) for t in (state.get("tasks") or [])],
+        "governed": session_summary(state),
+        "started": state.get("started"),
+        "finished": state.get("finished"),
+    })
+    if name == "orchestrator":
+        return view
+
+    # status - the human-facing view: the tail of the trail, plus what it cost.
+    #
+    # Read from audit.jsonl, not from state["audit"]. The gate appends its own
+    # decisions straight to the trail and never opens state.json, so the
+    # display window in state is missing every BLOCKED entry - which is to say,
+    # missing the governance story. Reading the real trail costs this
+    # subprocess a file read and costs a prompt nothing, because what is
+    # emitted is bounded either way.
+    #
+    # The histogram is counted here rather than handed over as rows for a model
+    # to count. "8 writes were blocked" survives a bounded tail intact: the
+    # reader still learns something was denied, and audit.jsonl is one command
+    # away when they want to read the entries themselves.
+    entries = common.read_audit(state=state)
+    tail = entries[-audit_tail:] if audit_tail > 0 else []
+    counts = {}
+    for entry in entries:
+        event = (entry or {}).get("event")
+        if event:
+            counts[event] = counts.get(event, 0) + 1
+    view["audit_tail"] = tail
+    view["audit_shown"] = len(tail)
+    view["audit_total"] = len(entries)
+    view["audit_counts"] = counts
+    view["audit_trail"] = common.audit_path()
+    view["usage"] = state.get("usage")
+    return view
+
+
 def cmd_show(args):
     state = load() or {"pipeline_active": False, "stage": "idle"}
     if args.key:
         print(json.dumps(state.get(args.key)))
+    elif getattr(args, "projection", None):
+        print(json.dumps(project(state, args.projection, args.audit_tail), indent=2))
     else:
         print(json.dumps(state, indent=2))
+
+
+def cmd_budgets(_args):
+    """Every artifact against its budget - measured, not asserted.
+
+    Read-only and safe at any stage: it reports what set-stage would enforce,
+    so a stage boundary is never the first time anyone hears about a problem.
+    """
+    config = common.load_config()
+    print("artifact budgets (enforced by set-stage, at the stage that consumes each):")
+    over = []
+    for key in ("brief", "designs", "spec", "tasks", "qa_report"):
+        budget = common.ARTIFACT_BUDGETS[key]
+        targets = common.budget_targets(key, config=config)
+        if not targets:
+            print("  %-10s %-30s not written yet"
+                  % (key, common.doc_paths(config)[key]))
+            continue
+        unit = "lines" if "lines" in budget else "tasks"
+        limit = budget.get("lines", budget.get("tasks"))
+        for path, shown in targets:
+            measured = (common.count_lines(path) if unit == "lines"
+                        else common.count_tasks(path))
+            if measured is None:
+                print("  %-10s %-30s not written yet" % (key, shown))
+                continue
+            if measured > limit:
+                over.append(shown)
+            print("  %-10s %-30s %4d/%-4d %-5s %s"
+                  % (key, shown, measured, limit, unit,
+                     "OVER BUDGET" if measured > limit else "ok"))
+    if over:
+        print("")
+        print("Over budget: %s" % ", ".join(over))
+        print("The stage that consumes an over-budget document refuses to start. "
+              "Trim it, or 'set-stage <stage> --force' to proceed deliberately "
+              "(audited as STAGE_FORCED).")
 
 
 def cmd_set_stage(args):
@@ -561,6 +717,22 @@ def cmd_spec_score(args):
     print("spec score: %s/10" % args.score)
 
 
+def measured_lint():
+    """cf_lint's report, or None if the linter could not run.
+
+    Imported lazily and defensively on purpose. The linter is EVIDENCE for the
+    human at the gate, not a dependency of the gate: a broken linter must never
+    become the reason a good spec cannot be approved, and must never quietly
+    approve one either - so a failure here records nothing rather than guessing.
+    """
+    try:
+        import cf_lint
+        report = cf_lint.lint()
+    except Exception:  # noqa: BLE001 - evidence is optional, approval is not
+        return None
+    return report if report.get("readable") else None
+
+
 def cmd_approve(_args):
     state = require_pipeline()
     if state.get("stage") != "awaiting_approval":
@@ -585,12 +757,27 @@ def cmd_approve(_args):
     commands = common.extract_run_commands(rel=spec)
     if not commands:
         sys.exit(UNRUNNABLE_SPEC % spec)
+    report = measured_lint()
     digest = common.spec_sha256(rel=spec)
     state["spec_approved"] = True
     state["spec_sha256"] = digest
     state["spec_approved_at"] = now()
     state["approved_commands"] = commands
     state["stage"] = "planner"
+    if report:
+        failed = [c["name"] for c in report["checks"] if not c["pass"]]
+        state["spec_lint"] = {
+            "measured_score": report["measured_score"],
+            "measured_max": report["measured_max"],
+            "judged_points": report["judged_points"],
+            "failed_checks": failed,
+            "traceability": report["traceability"]["status"],
+            "at": now(),
+        }
+        audit(state, "harness", "SPEC_LINT",
+              "%d/%d measured checks passed%s"
+              % (report["measured_score"], report["measured_max"],
+                 "; failed: " + ", ".join(failed) if failed else ""))
     audit(state, "human", "SPEC_APPROVED", "%s sha256=%s" % (spec, digest))
     audit(state, "human", "APPROVED_COMMANDS",
           "; ".join("%s=%s" % (k, v) for k, v in sorted(commands.items())))
@@ -599,6 +786,16 @@ def cmd_approve(_args):
     print("spec approved by human (sha256 %s...). Stage -> planner." % digest[:12])
     print("The gate now denies code and test writes if %s changes by a single byte."
           % spec)
+    if state.get("spec_lint"):
+        lint_state = state["spec_lint"]
+        print("")
+        print("Measured spec lint: %d/%d checks passed (+%d judged by the Judge)."
+              % (lint_state["measured_score"], lint_state["measured_max"],
+                 lint_state["judged_points"]))
+        if lint_state["failed_checks"]:
+            print("  FAILED: %s" % ", ".join(lint_state["failed_checks"]))
+            print("  Approved anyway - a human overrides the linter, not the reverse. "
+                  "Recorded in the audit trail as SPEC_LINT.")
     print("")
     print("Authorised to execute (recorded in state; QA uses these, not the file):")
     for kind in ("boot", "test"):
@@ -910,8 +1107,19 @@ def main():
     s.set_defaults(fn=cmd_init)
 
     s = sub.add_parser("show")
-    s.add_argument("--key")
+    view = s.add_mutually_exclusive_group()
+    view.add_argument("--key", help="one top-level key of the raw state, as JSON")
+    view.add_argument("--projection", choices=PROJECTIONS,
+                      help="a bounded view: orchestrator (no audit), status "
+                           "(+ the audit tail), agent (config and authorised commands)")
+    s.add_argument("--audit-tail", type=int, default=DEFAULT_AUDIT_TAIL,
+                   help="entries the 'status' projection includes (default %d; 0 for "
+                        "none). The full trail is always audit.jsonl."
+                        % DEFAULT_AUDIT_TAIL)
     s.set_defaults(fn=cmd_show)
+
+    s = sub.add_parser("budgets", help="measure every artifact against its budget")
+    s.set_defaults(fn=cmd_budgets)
 
     s = sub.add_parser("govern", help="start a governed session (scope + audit, no pipeline)")
     s.add_argument("--intent", required=True, help="what this session is for")
@@ -995,7 +1203,8 @@ def main():
 
     args = p.parse_args()
 
-    if args.cmd in ("show", "timings", "verify-spec", "commands"):  # read-only: no lock needed
+    read_only = ("show", "timings", "verify-spec", "commands", "budgets")
+    if args.cmd in read_only:  # read-only: no lock needed
         args.fn(args)
         return
 

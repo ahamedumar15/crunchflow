@@ -9,6 +9,7 @@ CF = os.path.join(ROOT, "scripts", "cf_state.py")
 GATE = os.path.join(ROOT, "hooks", "gate.py")
 MUTATE = os.path.join(ROOT, "scripts", "mutate.py")
 DASHBOARD = os.path.join(ROOT, "scripts", "dashboard.py")
+LINT = os.path.join(ROOT, "scripts", "cf_lint.py")
 
 # A spec realistic enough to be approvable: approve() refuses one whose
 # "How to run" section names no command, because QA executes those verbatim.
@@ -77,6 +78,16 @@ def mutate(cwd, *args, check=True):
     if check and r.returncode != 0:
         raise AssertionError("mutate %s failed:\n%s\n%s" % (args, r.stdout, r.stderr))
     return r
+
+
+def lint(cwd, *args):
+    """cf_lint.py as a subprocess. Never `check`: a non-zero exit IS the verdict."""
+    return subprocess.run([sys.executable, LINT] + list(args),
+                          cwd=cwd, capture_output=True, text=True)
+
+
+def lint_json(cwd):
+    return json.loads(lint(cwd, "--json").stdout)
 
 
 def dashboard(cwd, *args, check=True):

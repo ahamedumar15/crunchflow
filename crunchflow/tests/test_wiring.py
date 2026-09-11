@@ -7,15 +7,24 @@ JSON that ships.
 """
 import json
 import os
+import sys
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 REPO = os.path.dirname(ROOT)
 
+sys.path.insert(0, os.path.join(ROOT, "scripts"))
+import cf_common  # noqa: E402  (sys.path must be set before this import)
+
 
 def load(*parts):
     with open(os.path.join(*parts), encoding="utf-8") as f:
         return json.load(f)
+
+
+def text_of(*parts):
+    with open(os.path.join(ROOT, *parts), encoding="utf-8") as f:
+        return f.read()
 
 
 class WiringTest(unittest.TestCase):
@@ -81,6 +90,62 @@ class WiringTest(unittest.TestCase):
                 text = f.read()
             self.assertTrue(text.startswith("---"), name)
             self.assertIn("description:", text.split("---")[1], name)
+
+
+class ContextDisciplineTest(unittest.TestCase):
+    """The prompts have to actually USE the bounded tools, or nothing is saved.
+
+    An optimisation that ships as an unused capability is worse than none: the
+    code grows, the prompt still loads the whole trail, and the next reader
+    believes the problem was solved.
+    """
+
+    def test_status_asks_for_a_bounded_projection(self):
+        status = text_of("commands", "crunch-status.md")
+        self.assertIn("show --projection status", status)
+
+    def test_no_command_tells_an_agent_to_dump_the_whole_state(self):
+        """A bare `show` in a prompt is up to 500 audit entries in a context."""
+        for name in sorted(os.listdir(os.path.join(ROOT, "commands"))):
+            for line in text_of("commands", name).splitlines():
+                if "cf_state.py\" show" not in line and "CF show" not in line:
+                    continue
+                self.assertTrue(
+                    "--projection" in line or "--key" in line or "Bare" in line,
+                    "%s asks for an unbounded state dump: %s" % (name, line.strip()))
+
+    def test_the_orchestrator_runs_the_spec_linter(self):
+        """Six SPEC SCORE points are measured, and the Judge has no shell to
+        measure them with - so the orchestrator has to run cf_lint itself."""
+        self.assertIn("cf_lint.py", text_of("commands", "crunch.md"))
+        self.assertIn("tools:", text_of("agents", "judge.md"))
+        judge_tools = next(ln for ln in text_of("agents", "judge.md").splitlines()
+                           if ln.startswith("tools:"))
+        self.assertNotIn("Bash", judge_tools,
+                         "the Judge must not gain a shell to grade its own spec")
+
+    def test_documented_budgets_match_the_enforced_ones(self):
+        """A prompt that promises 80 lines while the gate enforces 60 sends an
+        agent back round a loop it was never told how to get out of."""
+        budgets = cf_common.ARTIFACT_BUDGETS
+        for parts, limit in (
+            (("agents", "analyst.md"), budgets["brief"]["lines"]),
+            (("agents", "architect.md"), budgets["designs"]["lines"]),
+            (("agents", "qa.md"), budgets["qa_report"]["lines"]),
+            (("skills", "spec-writing", "SKILL.md"), budgets["spec"]["lines"]),
+        ):
+            self.assertIn("%d lines" % limit, text_of(*parts),
+                          "%s does not state its enforced budget" % "/".join(parts))
+        self.assertIn("%d-task ceiling" % budgets["tasks"]["tasks"],
+                      text_of("agents", "planner.md"))
+
+    def test_every_artifact_with_a_budget_is_enforced_at_a_stage(self):
+        """A budget nothing checks is a comment. Each one must sit on the
+        precondition of the stage that consumes that document."""
+        sys.path.insert(0, os.path.join(ROOT, "scripts"))
+        import cf_state
+        enforced = {key for key, _ in cf_state.PRECONDITION_ARTIFACTS.values()}
+        self.assertEqual(set(cf_common.ARTIFACT_BUDGETS), enforced)
 
 
 if __name__ == "__main__":

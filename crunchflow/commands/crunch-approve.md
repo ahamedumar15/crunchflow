@@ -12,6 +12,8 @@ Setup facts:
 - Run `CF config` once and pass the code/test/QA roots to the Planner, Developer and QA. The layout cannot be changed mid-run, so what it prints is what the build is held to.
 - **Do not report your own metrics.** Timings come from the audit trail and token counts from the session transcript, automatically.
 - `CF set-stage` validates transitions and artefact preconditions: `developer` needs `docs/03-tasks.md`, `release` needs `docs/04-qa-report.md`. An error means the previous stage did not deliver — fix that rather than forcing past it.
+- **Artefacts have budgets and `set-stage` enforces them**: tasks ≤ 7, QA report ≤ 60 lines (`CF budgets` shows every artefact against its limit). A refusal means the agent wrote too much — send it back to trim rather than `--force`, which is a human's call and is audited.
+- **Ask state narrow questions.** `CF show --projection orchestrator` carries the stage, tasks and scope with no audit trail attached; `--projection agent` is the config plus the authorised commands. Bare `CF show` dumps up to 500 audit entries — avoid it.
 
 ## Steps — follow exactly
 

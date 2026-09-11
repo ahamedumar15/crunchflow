@@ -13,6 +13,8 @@ Setup facts:
 - `--quick` in `$ARGUMENTS` = demo mode: **1 architect instead of 3, and tell the Planner max 3 tasks later**.
 - **Do not report your own metrics.** Stage durations are derived from the audit trail's timestamps and token counts are summed from the session transcript, automatically. There is no `metric` command to call.
 - **Stage order is validated.** `CF set-stage <s>` refuses an illegal transition and refuses a stage whose input artefact is missing. If it errors, the previous stage did not actually produce its file - fix that, do not `--force` past it.
+- **Artefacts have budgets, and `set-stage` enforces them**: brief ≤ 80 lines, each design ≤ 120, spec ≤ 150, tasks ≤ 7, QA report ≤ 60. Every downstream agent re-reads these documents, so an oversized one inflates the whole run. If a stage is refused on a budget, send the agent back to trim its own document - `--force` is for a human who has decided the size is justified, and it is audited.
+- **Ask state narrow questions.** `CF show --projection orchestrator` is what you need to dispatch on; it carries no audit trail. Bare `CF show` dumps the entire display window (up to 500 entries) and is almost never what you want.
 
 ## Steps — follow exactly
 
@@ -31,10 +33,19 @@ Setup facts:
 
 4. **Architect tournament.** `CF set-stage architects`. Spawn `crunchflow-architect` **three times in parallel (one message, three Task calls)** with lenses `speed`, `simplicity`, `scalability` — each prompt contains the lens and says to read `docs/01-brief.md` and save its design to `docs/design-<lens>.md`. (`--quick`: one architect, lens `simplicity`.) Verify the design file(s) exist, then `CF log architect DESIGNS_SAVED --detail "<list of docs/design-*.md files>"`.
 
-5. **Judge.** `CF set-stage judge`. Spawn `crunchflow-judge`, telling it to read `docs/01-brief.md` and every `docs/design-*.md` file; it writes `docs/02-spec.md` with a SPEC SCORE. Parse the score from its reply and record it: `CF spec-score <n>`.
+5. **Judge, then measure the spec.** `CF set-stage judge`. Spawn `crunchflow-judge`, telling it to read `docs/01-brief.md` and every `docs/design-*.md` file; it writes `docs/02-spec.md` with a SPEC SCORE.
+
+   Then **you** run the linter — the Judge has no shell, and a spec's author is the last thing that should be grading it:
+   `LINT = PY "${CLAUDE_PLUGIN_ROOT}/scripts/cf_lint.py"`
+
+   `LINT` decides six of the ten SPEC SCORE points mechanically and prints a MEASURED SCORE out of 6. If any measured check FAILED, spawn the Judge **once more** with the linter's output verbatim and have it fix exactly what was named — then re-run `LINT`. Do not go round more than twice; if it still fails, take the score as it stands and tell the human which checks are red, because that is the honest state of the spec.
+
+   Record the final score with `CF spec-score <n>` (measured + the Judge's four judged points). Never invent a measured point the linter did not award.
 
 6. **THE HUMAN GATE — stop here.** `CF set-stage awaiting_approval`, then tell the user:
-   - the SPEC SCORE and one-line verdict per candidate design,
+   - the SPEC SCORE **split into measured and judged** (e.g. "6/6 measured + 3/4 judged = 9/10"), so the human knows which half is evidence,
+   - any measured check still failing, named,
+   - one-line verdict per candidate design,
    - "Review `docs/02-spec.md` — edit it directly if you want changes,"
    - "then run `/crunchflow:crunch-approve` to unlock the build. Until then, `src/` is locked by the gate hook."
    - that approval records the spec's sha256, so any later edit to `docs/02-spec.md` blocks the build until a human re-approves,

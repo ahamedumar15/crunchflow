@@ -10,6 +10,7 @@ choice: an import error in the referee would fail the whole governance layer
 open, and eight lines are cheaper than that risk.
 """
 import datetime
+import glob
 import json
 import os
 import re
@@ -359,3 +360,88 @@ def doc_paths(config=None):
 def governed_roots(config):
     """Every prefix the gate will police, for display and validation."""
     return list(config.get("code_roots") or []) + list(config.get("test_roots") or [])
+
+
+# --- artifact budgets -----------------------------------------------------
+# Every artifact byte is re-read by every downstream agent, multiplied by that
+# agent's turn count, so an unbounded document inflates the whole run rather
+# than one stage. These limits already existed as prose in the agent prompts
+# ("the whole file under ~80 lines", spec-linter check 10) and nothing enforced
+# them - which held only while projects stayed small. Enforced at the stage
+# boundary they are what keeps context cost scaling with the product instead of
+# with an agent's verbosity.
+#
+# They are a floor under quality, not a cap on it: `set-stage --force` still
+# gets a human past one, and the override is audited as STAGE_FORCED like every
+# other deliberate exception.
+
+ARTIFACT_BUDGETS = {
+    "brief": {"lines": 80},
+    "designs": {"lines": 120},      # per design file, not for all three together
+    "spec": {"lines": 150},
+    "tasks": {"tasks": 7},
+    "qa_report": {"lines": 60},
+}
+
+# "## T1: ..." - the Planner's machine-parsed task heading. Shared with cf_lint
+# so counting tasks and tracing them can never disagree about what a task is.
+TASK_HEADING_RE = re.compile(r"^#{2,3}\s*T(\d+)\s*:", re.IGNORECASE)
+
+
+def count_lines(path):
+    """Total lines in a file, or None if it cannot be read.
+
+    Total rather than non-blank: a human at the gate scrolls past blank lines
+    too, and the budget exists to keep the document readable.
+    """
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            return sum(1 for _ in f)
+    except OSError:
+        return None
+
+
+def count_tasks(path):
+    """How many '## Tn:' blocks a task document declares, or None if unreadable."""
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            return sum(1 for line in f if TASK_HEADING_RE.match(line.strip()))
+    except OSError:
+        return None
+
+
+def budget_targets(key, cwd=None, config=None):
+    """[(absolute path, project-relative path)] the budget for `key` applies to."""
+    config = config or load_config(cwd)
+    rel = doc_paths(config).get(key)
+    if not rel:
+        return []
+    base = cwd or os.getcwd()
+    if "*" in rel:
+        matches = sorted(glob.glob(os.path.join(base, *rel.split("/"))))
+        return [(p, os.path.relpath(p, base).replace("\\", "/")) for p in matches]
+    return [(os.path.join(base, *rel.split("/")), rel)]
+
+
+def check_budget(key, cwd=None, config=None):
+    """[] if the artifact is inside its budget, else one message per overrun.
+
+    A missing file is not an overrun: existence is the precondition check's job,
+    and reporting "missing" here would give the same problem two different names.
+    """
+    budget = ARTIFACT_BUDGETS.get(key)
+    if not budget:
+        return []
+    problems = []
+    for path, shown in budget_targets(key, cwd, config):
+        if "lines" in budget:
+            measured = count_lines(path)
+            if measured is not None and measured > budget["lines"]:
+                problems.append("%s is %d lines (budget %d)"
+                                % (shown, measured, budget["lines"]))
+        if "tasks" in budget:
+            measured = count_tasks(path)
+            if measured is not None and measured > budget["tasks"]:
+                problems.append("%s declares %d tasks (budget %d)"
+                                % (shown, measured, budget["tasks"]))
+    return problems
