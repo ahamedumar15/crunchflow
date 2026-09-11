@@ -251,11 +251,27 @@ def render(state, entries):
                        len(entries), audit_table(entries))
 
 
+def spec_score_card(score):
+    """Render a spec score, and say so when it is not on the scale.
+
+    cf_state.py refuses a score outside 0-10 at the argparse layer, so nothing
+    written from now on can be off-scale. This is for the runs that came
+    before: an archived state.json holding 93 should read as a number the
+    dashboard does not believe, rather than as a confident '93/10'. Reporting
+    honestly includes reporting that a recorded number is wrong.
+    """
+    if score is None:
+        return "—"
+    if isinstance(score, int) and 0 <= score <= 10:
+        return "%d/10" % score
+    return "%s ⚠ off-scale" % score
+
+
 def pipeline_cards(state, blocked, billed, done_tasks):
     spec_hash = state.get("spec_sha256")
     return [
         ("Stage", state.get("stage", "idle")),
-        ("Spec score", "%s/10" % state.get("spec_score") if state.get("spec_score") is not None else "—"),
+        ("Spec score", spec_score_card(state.get("spec_score"))),
         ("Spec approved", "✅ yes" if state.get("spec_approved") else "⏸ not yet"),
         ("Tasks done", "%d/%d" % (done_tasks, len(state.get("tasks", [])))),
         ("QA heal loops", "%s/3" % state.get("qa_loops", 0)),

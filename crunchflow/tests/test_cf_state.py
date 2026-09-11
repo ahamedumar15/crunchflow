@@ -317,5 +317,89 @@ class CfStateTest(unittest.TestCase):
         self.assertIn("names no boot command", r.stderr)
 
 
+class SpecScoreScaleTest(unittest.TestCase):
+    """The SPEC SCORE is 10 checks at 1 point each. Nothing else is a score.
+
+    A Judge that graded out of 100 wrote 93 straight into state.json, and the
+    dashboard faithfully rendered '93/10' to a human at the approval gate. The
+    scale was stated twice in the Judge's prompt and that was not enough, so it
+    is enforced here instead: prompts persuade, argparse refuses.
+    """
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.cwd = self._tmp.name
+        self.addCleanup(self._tmp.cleanup)
+
+    def score(self, raw):
+        return cf(self.cwd, "spec-score", raw, check=False)
+
+    def test_a_percentage_is_refused(self):
+        result = self.score("93")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("must be 0-10", result.stderr)
+        self.assertIn("divide by 10", result.stderr)
+
+    def test_the_range_is_checked_before_the_pipeline_is(self):
+        """Validated at the argparse layer, so a nonsense score is refused
+        everywhere - not only inside an active run - and is testable without
+        standing a pipeline up."""
+        self.assertFalse(os.path.exists(
+            os.path.join(self.cwd, ".crunchflow", "state.json")))
+        self.assertIn("must be 0-10", self.score("93").stderr)
+        # A valid score gets past the validator and stops at the pipeline check.
+        valid = self.score("8")
+        self.assertEqual(valid.returncode, 1)
+        self.assertIn("no active pipeline", valid.stderr)
+
+    def test_the_boundaries_are_inclusive(self):
+        cf(self.cwd, "init", "--idea", "thing")
+        for value in ("0", "10"):
+            self.assertEqual(self.score(value).returncode, 0, value)
+        self.assertEqual(read_state(self.cwd)["spec_score"], 10)
+
+    def test_out_of_range_and_non_integer_scores_are_refused(self):
+        cf(self.cwd, "init", "--idea", "thing")
+        for value in ("11", "-1", "100", "9.5", "nine", "", "8/10", "93%"):
+            result = self.score(value)
+            self.assertEqual(result.returncode, 2, "accepted %r" % value)
+            self.assertIn("spec score must be", result.stderr, value)
+
+    def test_a_refused_score_never_reaches_the_state_or_the_trail(self):
+        cf(self.cwd, "init", "--idea", "thing")
+        cf(self.cwd, "spec-score", "9")
+        before = read_state(self.cwd)
+        self.assertEqual(self.score("93").returncode, 2)
+        self.assertEqual(read_state(self.cwd), before)
+        self.assertEqual(read_state(self.cwd)["spec_score"], 9)
+        self.assertEqual([e for e in audit_entries(self.cwd)
+                          if e["event"] == "SPEC_SCORE"][-1]["detail"], "9")
+
+
+class SpecScoreCardTest(unittest.TestCase):
+    """The dashboard's display guard for scores recorded before the fix."""
+
+    def setUp(self):
+        sys.path.insert(0, os.path.join(os.path.dirname(CF)))
+        import dashboard
+        self.card = dashboard.spec_score_card
+
+    def test_a_valid_score_renders_on_the_scale(self):
+        self.assertEqual(self.card(0), "0/10")
+        self.assertEqual(self.card(9), "9/10")
+        self.assertEqual(self.card(10), "10/10")
+
+    def test_an_unscored_run_renders_a_dash(self):
+        self.assertEqual(self.card(None), "—")
+
+    def test_a_legacy_off_scale_score_is_flagged_not_dressed_up(self):
+        """An archived run holding 93 should read as a number the dashboard
+        does not believe, rather than a confident '93/10'."""
+        for value in (93, -1, 11, "nine", 9.5):
+            rendered = self.card(value)
+            self.assertIn("off-scale", rendered, repr(value))
+            self.assertNotIn("/10", rendered, repr(value))
+
+
 if __name__ == "__main__":
     unittest.main()

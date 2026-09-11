@@ -40,7 +40,7 @@ Setup facts:
 
    `LINT` decides six of the ten SPEC SCORE points mechanically and prints a MEASURED SCORE out of 6. If any measured check FAILED, spawn the Judge **once more** with the linter's output verbatim and have it fix exactly what was named — then re-run `LINT`. Do not go round more than twice; if it still fails, take the score as it stands and tell the human which checks are red, because that is the honest state of the spec.
 
-   Record the final score with `CF spec-score <n>` (measured + the Judge's four judged points). Never invent a measured point the linter did not award.
+   Record the final score with `CF spec-score <n>` — an **integer 0-10** (measured + the Judge's four judged points). Never invent a measured point the linter did not award, and never pass a percentage: `spec-score` refuses anything outside 0-10, so a Judge that scored out of 100 stops the run here rather than writing 93 into the state a dashboard will render as `93/10`.
 
 6. **THE HUMAN GATE — stop here.** `CF set-stage awaiting_approval`, then tell the user:
    - the SPEC SCORE **split into measured and judged** (e.g. "6/6 measured + 3/4 judged = 9/10"), so the human knows which half is evidence,

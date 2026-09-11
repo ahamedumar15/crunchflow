@@ -53,11 +53,11 @@ Base design: <lens> — merged with: <what you grafted, from which lens>
 5. Data model fields carry concrete types.
 8. The stack holds no exotic dependency an AI developer could stumble on.
 
-**SPEC SCORE = measured + judged, out of 10.**
+**SPEC SCORE = measured + judged. Score out of 10, never out of 100.** Report each of the ten checks as an explicit PASS or FAIL, then sum the PASSes — that integer is the SPEC SCORE. No percentages, no partial credit, no extra criteria of your own, and no per-design point total presented as the score. `cf_state.py spec-score` rejects anything outside 0-10, so a percentage does not reach the gate; it just stops the run.
 
 If the orchestrator comes back with failed measured checks, fix **exactly** what the linter named and nothing else — it tells you the specific FR or AC at fault, so there is no guessing involved.
 
-Under `## Scoring notes`, record the linter's line for each measured check plus your four judged scores with their reasoning. **Never write a measured point you did not get from the linter.** The number a human sees at the approval gate has to be evidence, not an author grading their own work.
+Write the final score into the `SPEC SCORE:` header as `<n>/10`. Under `## Scoring notes`, list every FAILed check **by its number**, record the linter's line for each measured check, and give your four judged scores with a half-line of reasoning each. **Never write a measured point you did not get from the linter.** The number a human sees at the approval gate has to be evidence, not an author grading their own work.
 
 ## Rules
 

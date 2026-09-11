@@ -709,6 +709,27 @@ def cmd_set_stage(args):
     print("stage: %s%s" % (args.stage, " (FORCED - audited)" if args.force else ""))
 
 
+def spec_score_arg(raw):
+    """The SPEC SCORE is 10 checks at 1 point each, so 0-10 and nothing else.
+
+    Validated at the argparse layer on purpose: it runs before require_pipeline,
+    so a nonsense score is refused everywhere rather than only inside an active
+    run, and the refusal is testable without standing a pipeline up. A Judge
+    that scored out of 100 used to write 93 straight into state.json, where the
+    dashboard faithfully rendered it as 93/10.
+    """
+    try:
+        n = int(raw)
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            "spec score must be an integer 0-10; got %r" % raw)
+    if not 0 <= n <= 10:
+        raise argparse.ArgumentTypeError(
+            "spec score must be 0-10 (the linter is 10 checks, 1 point each); "
+            "got %d. If you scored out of 100, divide by 10 and re-run." % n)
+    return n
+
+
 def cmd_spec_score(args):
     state = require_pipeline()
     state["spec_score"] = args.score
@@ -1156,7 +1177,7 @@ def main():
     s.set_defaults(fn=cmd_set_stage)
 
     s = sub.add_parser("spec-score")
-    s.add_argument("score", type=int)
+    s.add_argument("score", type=spec_score_arg)
     s.set_defaults(fn=cmd_spec_score)
 
     s = sub.add_parser("approve")
