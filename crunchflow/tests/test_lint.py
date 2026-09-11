@@ -58,6 +58,28 @@ def unused_imports(tree, source):
     return problems
 
 
+def own_scope(node):
+    """Nodes in this function's OWN scope — not a nested class's or function's.
+
+    `ast.walk` descends into nested definitions, but those are separate scopes.
+    A class attribute (`protocol_version = "HTTP/1.1"` on a handler defined
+    inside a function) is not a local of the enclosing function, and ruff does
+    not flag it — so treating it as one was this helper contradicting the
+    linter it exists to anticipate, which is the one thing it promises not to do.
+
+    Reads are still collected across nested scopes, because a closure genuinely
+    does use its enclosing function's locals.
+    """
+    nested = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+    stack = list(node.body)
+    while stack:
+        current = stack.pop()
+        yield current
+        if isinstance(current, nested):
+            continue                      # a separate scope: do not descend into it
+        stack.extend(ast.iter_child_nodes(current))
+
+
 def unused_locals(tree):
     """F841, conservatively: a plain `name = ...` never read in its function.
 
@@ -78,7 +100,7 @@ def unused_locals(tree):
                 used.update(child.names)
             elif isinstance(child, ast.Attribute) and isinstance(child.value, ast.Name):
                 used.add(child.value.id)
-        for child in ast.walk(node):
+        for child in own_scope(node):
             if not isinstance(child, ast.Assign) or len(child.targets) != 1:
                 continue
             target = child.targets[0]
@@ -106,6 +128,37 @@ class LintTest(unittest.TestCase):
 
         dead = "import sys" + chr(10) * 3 + "def g():" + chr(10) + "    return 1" + chr(10)
         self.assertEqual(len(unused_imports(ast.parse(dead), dead)), 1)
+
+    def test_a_nested_class_attribute_is_not_a_function_local(self):
+        """The regression that caught this: a handler class defined inside a
+        function sets `protocol_version`, which the base class reads. ruff does
+        not flag it, so neither may this — under-reporting is allowed,
+        contradicting ruff is not."""
+        sample = ("def serve():\n"
+                  "    class Handler:\n"
+                  "        protocol_version = 'HTTP/1.1'\n"
+                  "    return Handler\n")
+        self.assertEqual(unused_locals(ast.parse(sample)), [])
+
+    def test_a_closure_reading_an_outer_local_counts_as_a_use(self):
+        """Assignments in nested scopes are skipped, but reads from them are
+        still uses — otherwise every captured variable would be flagged."""
+        sample = ("def outer():\n"
+                  "    captured = 1\n"
+                  "    def inner():\n"
+                  "        return captured\n"
+                  "    return inner\n")
+        self.assertEqual(unused_locals(ast.parse(sample)), [])
+
+    def test_a_genuine_unused_local_beside_a_nested_class_is_still_caught(self):
+        sample = ("def serve():\n"
+                  "    spare = 2\n"
+                  "    class Handler:\n"
+                  "        protocol_version = 'HTTP/1.1'\n"
+                  "    return Handler\n")
+        problems = unused_locals(ast.parse(sample))
+        self.assertEqual(len(problems), 1)
+        self.assertIn("'spare'", problems[0])
 
     def test_it_would_have_caught_both_failures_that_reached_ci(self):
         """The two real misses, reconstructed: an unused import in a test

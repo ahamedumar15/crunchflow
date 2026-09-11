@@ -13,7 +13,7 @@ Setup facts:
 - `CF = PY "${CLAUDE_PLUGIN_ROOT}/scripts/cf_state.py"` — the only way state is written.
 - **`BRIEF = PY "${CLAUDE_PLUGIN_ROOT}/scripts/cf_brief.py"`** — how the Developer and QA are given their inputs. It builds the derived context index if needed, and refuses outright if the spec on disk is not the one a human approved, so a briefing is never a way round the gate.
 - **`HANDOFF = PY "${CLAUDE_PLUGIN_ROOT}/scripts/cf_handoff.py"`** — parses every agent reply into fields. Act on the fields; never on an impression of the prose. A non-zero exit means a required field is missing: re-spawn that agent once with `HANDOFF schema <role>` in the prompt.
-- Scripts to hand to agents: `${CLAUDE_PLUGIN_ROOT}/scripts/cf_state.py`, `${CLAUDE_PLUGIN_ROOT}/scripts/mutate.py`, `${CLAUDE_PLUGIN_ROOT}/scripts/dashboard.py`, `${CLAUDE_PLUGIN_ROOT}/scripts/cf_trace.py`
+- Scripts to hand to agents: `${CLAUDE_PLUGIN_ROOT}/scripts/cf_state.py`, `${CLAUDE_PLUGIN_ROOT}/scripts/mutate.py`, `${CLAUDE_PLUGIN_ROOT}/scripts/dashboard.py`, `${CLAUDE_PLUGIN_ROOT}/scripts/cf_trace.py`, `${CLAUDE_PLUGIN_ROOT}/scripts/cf_center.py`
 - **One state read to start.** `CF show --projection orchestrator` — `mode` tells you whether this is `quick` (Planner gets max 3 tasks); `tasks` is your work list once the Planner has run. Bare `CF show` dumps up to 500 audit entries; avoid it.
 - Run `CF config` once and pass the roots to the Planner; the layout cannot change mid-run. (Developer and QA get theirs inside their briefings.)
 - **Do not report your own metrics.** `CF timings` derives durations, turns and tokens from the trail and transcript.
