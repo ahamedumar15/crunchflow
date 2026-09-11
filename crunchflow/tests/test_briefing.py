@@ -257,6 +257,19 @@ class BriefingTest(unittest.TestCase):
         h.cf(self.cwd, "request-file", "src/tiny.ts", "--reason", "needed")
         self.assertEqual(self.view_for("src/tiny.ts")["mode"], "content")
 
+    def test_a_repeated_path_does_not_inject_the_file_twice(self):
+        """A Planner listing src/app.py twice is harmless to the gate, which
+        compares against a set — but a briefing would inline the whole file
+        once per mention, which is the duplicate injection this all exists to
+        remove."""
+        self.stand_up(tasks=TASKS.replace(
+            "- **Allowed files:** `src/app.py`, `tests/test_app.py`",
+            "- **Allowed files:** `src/app.py`, `src/app.py`, `tests/test_app.py`"))
+        data = brief_json(self.cwd, "developer", "--task", "T1")
+        self.assertEqual(data["allowed_files"], ["src/app.py", "tests/test_app.py"])
+        self.assertEqual([v["path"] for v in data["files"]],
+                         ["src/app.py", "tests/test_app.py"])
+
     def test_a_file_that_does_not_parse_does_not_break_the_briefing(self):
         self.stand_up(app="def (((\n" + "x = 1\n" * 200)
         view = self.view_for("src/app.py")
@@ -320,6 +333,69 @@ class BriefingTest(unittest.TestCase):
         self.assertEqual(before, h.read_state(self.cwd))
         with open(os.path.join(self.cwd, "docs", "02-spec.md"), "rb") as f:
             self.assertEqual(spec, f.read())
+
+
+class ArchitectBriefingTest(unittest.TestCase):
+    """R9: architects get a requirement slice, so they can write a delta.
+
+    This briefing deliberately does NOT come from the derived index: at the
+    architect stage there is no spec, so there is no approval to inherit and
+    nothing for an index to be stale against.
+    """
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.cwd = self._tmp.name
+        self.addCleanup(self._tmp.cleanup)
+        h.cf(self.cwd, "init", "--idea", "item store")
+        h.write_doc(self.cwd, "docs/01-brief.md", BRIEF_DOC + "\n## Constraints\n"
+                    "- Python 3.9+, stdlib only.\n")
+
+    def test_the_requirements_arrive_verbatim_with_their_ids(self):
+        data = brief_json(self.cwd, "architect", "--lens", "speed")
+        self.assertEqual([r["id"] for r in data["requirements"]],
+                         ["FR-1", "FR-2"])
+        self.assertIn("POST /items stores an item", data["requirements"][0]["text"])
+
+    def test_the_scope_fence_travels_with_the_requirements(self):
+        data = brief_json(self.cwd, "architect", "--lens", "simplicity")
+        self.assertEqual(data["non_goals"], ["No auth."])
+        self.assertEqual(data["constraints"], ["Python 3.9+, stdlib only."])
+
+    def test_the_lens_is_carried_and_explained(self):
+        for lens in ("speed", "simplicity", "scalability"):
+            data = brief_json(self.cwd, "architect", "--lens", lens)
+            self.assertEqual(data["lens"], lens)
+            self.assertIn(lens, brief(self.cwd, "architect", "--lens", lens).stdout)
+
+    def test_the_briefing_tells_the_architect_not_to_restate(self):
+        """Three designs repeating the same requirements is that text four
+        times in the Judge's context, and none of the copies is a decision."""
+        text = brief(self.cwd, "architect", "--lens", "speed").stdout
+        self.assertIn("Do not restate them", text)
+        self.assertIn("write only what your lens", text)
+
+    def test_an_unknown_lens_is_refused(self):
+        self.assertEqual(
+            brief(self.cwd, "architect", "--lens", "elegance").returncode, 2)
+
+    def test_a_brief_with_no_requirements_is_refused(self):
+        """An architect briefed on nothing designs against its own guesses."""
+        h.write_doc(self.cwd, "docs/01-brief.md", "# Brief\nWe want a thing.\n")
+        result = brief(self.cwd, "architect", "--lens", "speed")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("declares no FR-n", result.stderr)
+
+    def test_a_missing_brief_is_refused(self):
+        os.remove(os.path.join(self.cwd, "docs", "01-brief.md"))
+        result = brief(self.cwd, "architect", "--lens", "speed")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Analyst has not run", result.stderr)
+
+    def test_it_needs_no_index_and_builds_none(self):
+        brief(self.cwd, "architect", "--lens", "speed")
+        self.assertFalse(os.path.exists(
+            os.path.join(self.cwd, ".crunchflow", "context")))
 
 
 if __name__ == "__main__":

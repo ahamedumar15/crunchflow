@@ -13,7 +13,7 @@ Setup facts:
 - `CF = PY "${CLAUDE_PLUGIN_ROOT}/scripts/cf_state.py"` — the only way state is written.
 - **`BRIEF = PY "${CLAUDE_PLUGIN_ROOT}/scripts/cf_brief.py"`** — how the Developer and QA are given their inputs. It builds the derived context index if needed, and refuses outright if the spec on disk is not the one a human approved, so a briefing is never a way round the gate.
 - **`HANDOFF = PY "${CLAUDE_PLUGIN_ROOT}/scripts/cf_handoff.py"`** — parses every agent reply into fields. Act on the fields; never on an impression of the prose. A non-zero exit means a required field is missing: re-spawn that agent once with `HANDOFF schema <role>` in the prompt.
-- Scripts to hand to agents: `${CLAUDE_PLUGIN_ROOT}/scripts/cf_state.py`, `${CLAUDE_PLUGIN_ROOT}/scripts/mutate.py`, `${CLAUDE_PLUGIN_ROOT}/scripts/dashboard.py`
+- Scripts to hand to agents: `${CLAUDE_PLUGIN_ROOT}/scripts/cf_state.py`, `${CLAUDE_PLUGIN_ROOT}/scripts/mutate.py`, `${CLAUDE_PLUGIN_ROOT}/scripts/dashboard.py`, `${CLAUDE_PLUGIN_ROOT}/scripts/cf_trace.py`
 - **One state read to start.** `CF show --projection orchestrator` — `mode` tells you whether this is `quick` (Planner gets max 3 tasks); `tasks` is your work list once the Planner has run. Bare `CF show` dumps up to 500 audit entries; avoid it.
 - Run `CF config` once and pass the code/test/QA roots to the Planner. The layout cannot change mid-run, so what it prints is what the build is held to. (The Developer and QA get theirs inside their briefings.)
 - **Do not report your own metrics.** Timings come from the audit trail and token counts from the session transcript, automatically.
@@ -41,7 +41,9 @@ Setup facts:
    b. Repeat step 3 for the tasks in `FAILING_TASKS`. Their briefings carry the findings for that task, attributed by the AC violated — you do not need to read the QA report to work out who owns what.
    c. Re-run step 4. The QA briefing switches itself to `differential`: QA reuses the tests it already wrote, authors only uncovered ACs, and mutates the files that changed — while still running the full suite, the mutation spot-check and the smoke test, every loop.
 
-6. **Release.** `CF set-stage release` → spawn `crunchflow-release` with the `dashboard.py` path → `HANDOFF parse release`.
+6. **Release.** `CF set-stage release` → spawn `crunchflow-release` with the resolved launcher and the `dashboard.py` and `cf_trace.py` paths → `HANDOFF parse release`.
+
+   `cf_trace.py --write` resolves FR → AC → task → code → test from the derived index and writes the `## Traceability` section itself — the Release agent narrates that output rather than deriving the table. If it exits 1 there are gaps and the summary must name them; if it exits 2 the index is not built from the approved spec, so stop and report that rather than shipping a table drawn from bytes nobody approved.
 
 7. **Close.** `CF end --status done`. Build the user-facing summary from the parsed `release` fields — `STATUS`, `TASKS_DONE`, `QA_LOOPS`, `BLOCKS`, `DASHBOARD` — and remind the user that `dashboard.html` + `docs/` are the full audit of requirement → task → code → test.
 

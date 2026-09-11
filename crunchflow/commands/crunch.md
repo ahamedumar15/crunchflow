@@ -12,6 +12,7 @@ Setup facts:
 - **Python launcher (`PY`)** — resolve ONCE and reuse: the first of `python`, `python3`, `py -3` that actually runs (`PY --version` succeeds). On Windows `python`/`python3` may be a non-functional Store shim, so fall through to `py -3`.
 - `CF = PY "${CLAUDE_PLUGIN_ROOT}/scripts/cf_state.py"` — the ONLY way state is written.
 - `LINT = PY "${CLAUDE_PLUGIN_ROOT}/scripts/cf_lint.py"` — measures six of the ten SPEC SCORE points.
+- `BRIEF = PY "${CLAUDE_PLUGIN_ROOT}/scripts/cf_brief.py"` — assembles an agent's input. In Phase 1 that is the architects' requirement slice.
 - `HANDOFF = PY "${CLAUDE_PLUGIN_ROOT}/scripts/cf_handoff.py"` — **parses every agent reply.** Pipe the agent's final message into `HANDOFF parse <role>` and act on the fields it returns. Do not read around a reply and infer what it meant; if it exits non-zero a required field is missing, so re-spawn that agent once with `HANDOFF schema <role>` in the prompt.
 - **Resolve the layout once, before anything else.** Run `CF config`: it prints this project's code roots, test roots, QA test root and docs root. The gate governs by exactly that config. If it suggests a preset, tell the user the one-line command and let them decide; never set it yourself mid-run.
 - `--quick` in `$ARGUMENTS` = demo mode: **1 architect instead of 3, and the Planner gets max 3 tasks later**.
@@ -33,7 +34,9 @@ Setup facts:
 
 3. **Analyst.** `CF set-stage analyst` → spawn `crunchflow-analyst` with the idea **and the interview answers verbatim** → `HANDOFF parse analyst`. Keep `REQUIREMENTS` (the FR list); it is the only thing you need from this stage.
 
-4. **Architect tournament.** `CF set-stage architects` → spawn `crunchflow-architect` **three times in parallel (one message, three Task calls)** with lenses `speed`, `simplicity`, `scalability`; each prompt carries only its lens and says to read `docs/01-brief.md` and write `docs/design-<lens>.md`. (`--quick`: one architect, lens `simplicity`.) → `HANDOFF parse architect` on each reply, keep the `LENS`/`STACK` pairs, then `CF log architect DESIGNS_SAVED --detail "<the design files>"`.
+4. **Architect tournament.** `CF set-stage architects`. For each lens — `speed`, `simplicity`, `scalability` — run `BRIEF architect --lens <lens>` and spawn `crunchflow-architect` with that output verbatim. Spawn all three **in parallel (one message, three Task calls)**. (`--quick`: one architect, lens `simplicity`.) → `HANDOFF parse architect` on each reply, keep the `LENS`/`STACK` pairs, then `CF log architect DESIGNS_SAVED --detail "<the design files>"`.
+
+   The briefing carries the brief's requirements verbatim, its non-goals and constraints, so an architect designs against the exact FR IDs the Judge and Planner will trace. Designs are written as a **delta over the brief** — decisions only — so three of them do not put the same requirements into the Judge's context four times over.
 
    **Do not read the designs.** Three architects wrote them for the Judge, and the Judge is about to read them. You need one line per lens for the gate, and the handoff already gave you it.
 

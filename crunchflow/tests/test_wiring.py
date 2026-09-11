@@ -272,6 +272,48 @@ class DispatcherDisciplineTest(unittest.TestCase):
         self.assertIn("CONCERNS", self.approve)
         self.assertIn("Never suppress a `CONCERNS` field", self.approve)
 
+    def test_architects_are_briefed_with_a_requirement_slice(self):
+        self.assertIn("BRIEF architect --lens", self.crunch)
+
+    def test_architects_are_told_to_write_a_delta_not_a_restatement(self):
+        architect = text_of("agents", "architect.md")
+        self.assertIn("delta over the brief", architect)
+        self.assertIn("reference requirements by id", architect.lower())
+
+    def test_the_planner_is_given_a_file_affinity_objective(self):
+        planner = text_of("agents", "planner.md")
+        self.assertIn("File affinity", planner)
+        self.assertIn("identical allowed-files list", planner)
+
+    def test_affinity_never_outranks_tdd_granularity(self):
+        """A coarse task is a worse problem than a duplicated read — the
+        prompt has to say which way the tie breaks, or it will be optimised."""
+        planner = text_of("agents", "planner.md")
+        self.assertIn("Affinity never beats granularity", planner)
+        self.assertIn("single TDD cycle", planner)
+        self.assertIn("Dependency order first", planner)
+
+    def test_traceability_is_generated_not_written_by_the_agent(self):
+        release = text_of("agents", "release.md")
+        self.assertIn("cf_trace.py", release)
+        self.assertIn("--write", release)
+        self.assertIn("You narrate; you do not derive", release)
+
+    def test_release_is_told_not_to_fill_in_an_unresolved_row(self):
+        """The one artifact whose purpose is to be trustworthy must not be
+        completed by inference."""
+        release = text_of("agents", "release.md")
+        self.assertIn("must not \"help\"", release)
+        self.assertIn("unresolved row is a finding", release)
+
+    def test_release_no_longer_reads_the_pipeline_documents(self):
+        release = text_of("agents", "release.md")
+        self.assertIn("Do not read the pipeline documents", release)
+        self.assertNotIn("Read the four pipeline documents", release)
+
+    def test_the_orchestrator_hands_release_the_trace_script(self):
+        self.assertIn("cf_trace.py", self.approve)
+
     def test_no_command_asks_for_an_unbounded_state_dump(self):
         for text, name in ((self.crunch, "crunch.md"),
                            (self.approve, "crunch-approve.md")):

@@ -41,6 +41,7 @@ Exit: 0 briefed, 1 cannot brief (say why), 2 bad arguments.
 import argparse
 import json
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -152,6 +153,93 @@ def views_for(paths, symbols, base):
     by_path = dict((entry["path"], entry) for entry in symbols.get("files") or [])
     return [file_view(by_path[p], base) if p in by_path else new_file_view(p)
             for p in paths]
+
+
+# --- R9: the architect briefing --------------------------------------------
+# This one does NOT come from the derived index, and deliberately so: at the
+# architect stage there is no spec, so there is no approval to inherit and
+# nothing for an index to be stale against. The brief is the only input, it is
+# on disk, and set-stage already refuses to reach this stage without it.
+
+SECTION_RES = {
+    "non_goals": re.compile(r"^#{1,6}\s*non[-\s]?goals?\b", re.IGNORECASE),
+    "constraints": re.compile(r"^#{1,6}\s*constraints?\b", re.IGNORECASE),
+}
+HEADING_RE = re.compile(r"^#{1,6}\s")
+
+
+def section(text, pattern):
+    """The lines under the first heading matching `pattern`, or []."""
+    out, collecting = [], False
+    for line in (text or "").splitlines():
+        stripped = line.strip()
+        if pattern.match(stripped):
+            collecting = True
+            continue
+        if collecting and HEADING_RE.match(stripped):
+            break
+        if collecting and stripped:
+            out.append(stripped.lstrip("-*+ ").strip())
+    return out
+
+
+def architect_briefing(base, lens, config):
+    docs = common.doc_paths(config)
+    brief_rel = docs["brief"]
+    text = common.read_text(os.path.join(base, *brief_rel.split("/")))
+    if text is None:
+        raise CannotBrief("%s does not exist - the Analyst has not run." % brief_rel)
+
+    requirements = common.fr_entries(text)
+    if not requirements:
+        raise CannotBrief(
+            "%s declares no FR-n requirements. An architect briefed on nothing "
+            "would design against its own guesses." % brief_rel)
+
+    return {
+        "role": "architect",
+        "lens": lens,
+        "brief": brief_rel,
+        "requirements": [{"id": "FR-%d" % n, "number": n, "text": requirements[n]}
+                         for n in sorted(requirements)],
+        "non_goals": section(text, SECTION_RES["non_goals"]),
+        "constraints": section(text, SECTION_RES["constraints"]),
+    }
+
+
+LENS_GUIDANCE = {
+    "speed": "fastest to build and demo; fewest moving parts to ship today",
+    "simplicity": "fewest concepts; a junior could maintain it; boring technology",
+    "scalability": "clean seams; grows to more users and features without rewrites",
+}
+
+
+def render_architect(brief):
+    out = ["# ARCHITECT BRIEFING - lens: %s" % brief["lens"], ""]
+    out.append("_%s_" % LENS_GUIDANCE.get(brief["lens"], "design to your lens"))
+    out.append("")
+    out.append("## Requirements to cover (%d)" % len(brief["requirements"]))
+    out.append("These are the brief's exact words. **Do not restate them in your "
+               "design** - the Judge reads the brief too, and three designs "
+               "repeating the same requirements is the same text four times in "
+               "one context. Reference them by ID and write only what your lens "
+               "*decides*.")
+    for requirement in brief["requirements"]:
+        out.append("- **%s**: %s" % (requirement["id"], requirement["text"]))
+    out.append("")
+    if brief["non_goals"]:
+        out.append("## Out of scope")
+        for item in brief["non_goals"]:
+            out.append("- %s" % item)
+        out.append("")
+    if brief["constraints"]:
+        out.append("## Constraints")
+        for item in brief["constraints"]:
+            out.append("- %s" % item)
+        out.append("")
+    out.append("Write your design to `docs/design-%s.md`. Full brief if you need "
+               "it: `%s`." % (brief["lens"], brief["brief"]))
+    return "\n".join(out).rstrip() + "\n"
 
 
 # --- R2: the developer briefing --------------------------------------------
@@ -435,7 +523,9 @@ def render_qa(brief):
 
 # --- cli -------------------------------------------------------------------
 
-def build_brief(role, base, task_id=None):
+def build_brief(role, base, task_id=None, lens=None):
+    if role == "architect":
+        return architect_briefing(base, lens, common.load_config(base))
     state = cf_index.load_state(base)
     if role == "developer":
         indices = ensure_index(base, ("requirements", "tasks", "symbols"))
@@ -450,6 +540,11 @@ def main():
         description="Assemble a pre-flight briefing from the derived index.")
     sub = parser.add_subparsers(dest="role", required=True)
 
+    architect = sub.add_parser("architect", help="one lens's requirement slice")
+    architect.add_argument("--lens", required=True,
+                           choices=sorted(LENS_GUIDANCE), help="the design lens")
+    architect.add_argument("--json", action="store_true")
+
     dev = sub.add_parser("developer", help="one task's briefing")
     dev.add_argument("--task", required=True, help="task id, e.g. T3")
     dev.add_argument("--json", action="store_true")
@@ -460,13 +555,16 @@ def main():
     args = parser.parse_args()
     base = os.getcwd()
     try:
-        brief = build_brief(args.role, base, getattr(args, "task", None))
+        brief = build_brief(args.role, base, getattr(args, "task", None),
+                            getattr(args, "lens", None))
     except CannotBrief as exc:
         sys.stderr.write("cf_brief: %s\n" % exc)
         return 1
 
     if args.json:
         print(json.dumps(brief, indent=2, sort_keys=True))
+    elif args.role == "architect":
+        sys.stdout.write(render_architect(brief))
     elif args.role == "developer":
         sys.stdout.write(render_developer(brief))
     else:

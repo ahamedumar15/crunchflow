@@ -565,8 +565,14 @@ def parse_tasks(text):
             current["criteria"].update(
                 (int(a), int(b)) for a, b in AC_RE.findall(body))
         elif field == "allowed_files":
-            current["allowed_files"].extend(
-                path.strip() for path in CODE_SPAN_RE.findall(body))
+            # De-duplicated, order preserved. A Planner that lists src/app.py
+            # twice is harmless to the gate (it compares against a set) but not
+            # to a briefing, which would inline that file's entire contents
+            # once per mention.
+            for path in CODE_SPAN_RE.findall(body):
+                path = path.strip()
+                if path and path not in current["allowed_files"]:
+                    current["allowed_files"].append(path)
         elif field == "description":
             current["description"] = (current["description"] + " "
                                       + body.strip()).strip()

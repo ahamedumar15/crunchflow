@@ -332,7 +332,57 @@ def build_tasks(base, config, state):
             "shared_files": sorted(k for k, v in file_to_tasks.items()
                                    if len(set(v)) > 1),
         },
+        "affinity": affinity(tasks),
         "counts": {"tasks": len(tasks)},
+    }
+
+
+def affinity(tasks):
+    """How much the plan's tasks overlap on files - the cost of the shape.
+
+    Two tasks sharing a mutable file are two fresh developer contexts that each
+    read it cold, and the second one reads whatever the first left behind. The
+    Planner cannot see that cost while writing the plan, so it is measured here
+    and reported back: `identical_scopes` in particular names tasks whose
+    allowed-file lists are the same set, which is usually one task written
+    twice.
+
+    This is a measurement, not a rule. Merging tasks to improve the number
+    would coarsen the scope guard and stretch the TDD cycle, so nothing
+    enforces it - it is evidence for a human and a hint for the Planner.
+    """
+    scopes = {}
+    for task in tasks:
+        paths = set(task["allowed_files"]) | set(task["state"].get("granted_files") or [])
+        scopes[task["id"]] = paths
+
+    identical, seen = [], set()
+    for task_id in sorted(scopes):
+        if task_id in seen or not scopes[task_id]:
+            continue
+        group = sorted(other for other in scopes
+                       if scopes[other] == scopes[task_id])
+        if len(group) > 1:
+            identical.append(group)
+            seen.update(group)
+
+    overlapping = []
+    ids = sorted(scopes)
+    for i, left in enumerate(ids):
+        for right in ids[i + 1:]:
+            shared = scopes[left] & scopes[right]
+            if shared:
+                overlapping.append({"tasks": [left, right],
+                                    "files": sorted(shared)})
+
+    pairs = len(ids) * (len(ids) - 1) // 2
+    return {
+        "identical_scopes": identical,
+        "overlapping_pairs": overlapping,
+        "task_pairs": pairs,
+        # 0.0 = every task owns its own files; 1.0 = every task touches every
+        # other task's files.
+        "overlap_ratio": round(len(overlapping) / pairs, 3) if pairs else 0.0,
     }
 
 

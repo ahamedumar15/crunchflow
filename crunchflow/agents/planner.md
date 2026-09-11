@@ -26,7 +26,19 @@ You are the CrunchFlow **Planner**. The spec has been approved by a human. You s
 
 - 3-7 tasks (`--quick`: ≤3). **The 7-task ceiling is enforced** — `set-stage developer` counts your `## Tn:` blocks and refuses more than seven, because each task is a fresh developer context that re-reads the spec and the files it shares with its neighbours. Ordered so each builds on the previous — T1 is the walking skeleton (app boots + one trivial test passes).
 - Every `FR-n` in the spec appears in exactly one task's **Covers** line. Nothing uncovered, nothing double-covered.
-- **Allowed files** are exact relative paths under the project's configured code and test roots — no globs, no directories. Every task includes at least one test file (TDD needs somewhere to put the failing test). Shared files (e.g. `src/app.py`) may appear in several tasks.
+- **Allowed files** are exact relative paths under the project's configured code and test roots — no globs, no directories. Every task includes at least one test file (TDD needs somewhere to put the failing test).
+
+## File affinity — the shape of the plan has a cost
+
+Every task is a fresh developer context that reads its allowed files cold, and task N reads whatever task N-1 left in them. So two tasks sharing a mutable file is that file read twice, the second time longer. Shared files are legitimate and often unavoidable — `src/app.py` usually belongs to several tasks — but the overlap is a cost you choose while writing the plan, and nobody downstream can undo it.
+
+Three rules, in priority order:
+
+1. **Dependency order first.** A task may rely on everything before it and nothing after it. Never reorder to reduce overlap.
+2. **Never split a behaviour across two tasks that touch the same file.** If T2 and T3 both edit `src/app.py` because one adds the route and the other adds its validation, that is one behaviour cut in half — and two cold reads of a growing file to build it.
+3. **Two tasks with an identical allowed-files list are usually one task written twice.** Merge them *only* if the result is still a single TDD cycle: one failing test, then code until green. If merging would produce a task whose description needs "and", leave them apart — a coarse task is a worse problem than a duplicated read, because it stretches the red-green loop and widens the scope guard.
+
+**Affinity never beats granularity.** It is a tiebreaker between plans that are otherwise equally good, not a target to optimise. `cf_index` measures the overlap afterwards and the traceability report names any identical scopes, so the shape you chose is visible — that is there to inform the next plan, not to grade this one.
 - Test criteria reference AC IDs from the spec — QA will verify against the spec, not against your paraphrase.
 
 ## Rules
