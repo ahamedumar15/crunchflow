@@ -294,12 +294,19 @@ def extract_run_commands(cwd=None, rel="docs/02-spec.md"):
 # writable only through this script, so a model cannot widen its own scope.
 
 CONFIG_BASENAME = "config.json"
+# The Command Center's live server is opt-in, per project. Installing a plugin
+# must never silently open a listening socket on someone's machine, so the
+# default is off and a human turns it on by writing this block by hand.
+COMMAND_CENTER_DEFAULTS = {"autostart": False, "port": 7717}
+MIN_PORT, MAX_PORT = 1024, 65535
+
 DEFAULT_CONFIG = {
     "version": 1,
     "code_roots": ["src"],
     "test_roots": ["tests"],
     "qa_test_root": "tests/qa",
     "docs_root": "docs",
+    "command_center": dict(COMMAND_CENTER_DEFAULTS),
 }
 
 # Prefix matching, never globs: a deny must always be explainable by reading
@@ -358,7 +365,8 @@ def load_config(cwd=None):
     anything unreadable falls back to the defaults - which are the layout
     CrunchFlow shipped with, so an old project keeps behaving exactly as before.
     """
-    config = {k: (list(v) if isinstance(v, list) else v)
+    config = {k: (list(v) if isinstance(v, list) else
+                  dict(v) if isinstance(v, dict) else v)
               for k, v in DEFAULT_CONFIG.items()}
     try:
         with open(config_path(cwd), "r", encoding="utf-8") as f:
@@ -377,6 +385,15 @@ def load_config(cwd=None):
         root = normalize_root(raw.get(field))
         if root:
             config[field] = root
+    center = raw.get("command_center")
+    if isinstance(center, dict):
+        # `is True` on purpose: 1 and "yes" are not a human saying yes, and a
+        # truthy typo must not be what opens a socket.
+        if center.get("autostart") is True:
+            config["command_center"]["autostart"] = True
+        port = center.get("port")
+        if isinstance(port, int) and not isinstance(port, bool)                 and MIN_PORT <= port <= MAX_PORT:
+            config["command_center"]["port"] = port
     return config
 
 

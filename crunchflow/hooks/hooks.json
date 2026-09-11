@@ -20,6 +20,16 @@
         ]
       }
     ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python \"${CLAUDE_PLUGIN_ROOT}/scripts/cf_center.py\" --autostart || python3 \"${CLAUDE_PLUGIN_ROOT}/scripts/cf_center.py\" --autostart || py -3 \"${CLAUDE_PLUGIN_ROOT}/scripts/cf_center.py\" --autostart || exit 0"
+          }
+        ]
+      }
+    ],
     "Stop": [
       {
         "hooks": [

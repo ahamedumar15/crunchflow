@@ -57,6 +57,34 @@ class WiringTest(unittest.TestCase):
                 self.assertTrue(hook["command"].rstrip().endswith("|| exit 0"))
                 self.assertIn("usage --from-hook", hook["command"])
 
+    def test_the_session_start_hook_can_never_block_a_session(self):
+        """It runs before a human has typed anything. Every path exits 0: a
+        dashboard that fails to start is a non-event, and a dashboard that
+        greets someone with a stack trace is worse than no dashboard."""
+        for entry in self.hooks["SessionStart"]:
+            for hook in entry["hooks"]:
+                self.assertTrue(hook["command"].rstrip().endswith("|| exit 0"),
+                                "SessionStart can block a session")
+
+    def test_the_session_start_hook_only_ever_autostarts_the_command_center(self):
+        """Not --serve: that blocks forever and would hang session start."""
+        commands = [hook["command"] for entry in self.hooks["SessionStart"]
+                    for hook in entry["hooks"]]
+        self.assertTrue(commands, "nothing is wired to SessionStart")
+        for command in commands:
+            self.assertIn("scripts/cf_center.py", command)
+            self.assertIn("--autostart", command)
+            self.assertNotIn("--serve", command)
+
+    def test_every_hook_tries_all_three_interpreter_spellings(self):
+        """python, python3, py -3 - because exactly one of them exists on a
+        given machine and the hook must not care which."""
+        for event in ("PreToolUse", "Stop", "SessionStart"):
+            for entry in self.hooks[event]:
+                for hook in entry["hooks"]:
+                    for launcher in ("python ", "python3 ", "py -3 "):
+                        self.assertIn(launcher, hook["command"], event)
+
     def test_plugin_and_marketplace_manifests_are_valid(self):
         plugin = load(ROOT, ".claude-plugin", "plugin.json")
         self.assertEqual(plugin["name"], "crunchflow")

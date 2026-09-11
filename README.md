@@ -148,6 +148,42 @@ told it may not award a measured point. The number you see at the gate comes
 back split, so you know which half is evidence:
 `6/6 measured + 3/4 judged = 9/10`.
 
+## Watch it live
+
+The Release stage writes `command-center.html` — the whole run as a replayable
+war room: the pipeline graph, every governance intercept, the stage timeline,
+token spend per model, and the project digital twin. It is a static file, so it
+opens from `file://` with no server and keeps working as an artefact of the run.
+
+To watch a run *as it happens* instead, serve it:
+
+```
+python <plugin>/scripts/cf_center.py --serve     # http://127.0.0.1:7717
+```
+
+The page then polls for events after the last sequence number it holds — a
+delta, not a refetch — and the graph advances as the pipeline moves.
+
+To have it come up on its own, opt in per project:
+
+```json
+// .crunchflow/config.json
+{ "command_center": { "autostart": true, "port": 7717 } }
+```
+
+A `SessionStart` hook then starts it detached the first time you open the
+project, and `cf_center.py --stop` shuts it down. It is off by default and
+`autostart` must be literally `true` — installing a plugin should never quietly
+open a listening socket on your machine, and a truthy typo should not either.
+The port is the lock: a second session finds the first session's server and
+shares it rather than starting a rival.
+
+**The dashboard is a reader, and this does not change that.** The server binds
+`127.0.0.1` only, serves exactly two routes (the page and the event model),
+defines no POST/PUT/DELETE, and opens nothing under the project for writing. It
+cannot approve a spec, move a stage or widen a scope. It proves governance; it
+is not part of it, and it must never become a way round it.
+
 ## Why prompts aren't enough (and what is)
 
 Prompts are suggestions; **hooks are physics**. `hooks/gate.py` runs before every `Write`/`Edit`/`MultiEdit`/`NotebookEdit` **and before every `Bash` command**, and consults `.crunchflow/state.json`:

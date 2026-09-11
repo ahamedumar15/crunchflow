@@ -320,6 +320,10 @@ def show_config(config, source):
     print("  docs root     %s" % config["docs_root"])
     paths = common.doc_paths(config)
     print("  artefacts     %s" % ", ".join(paths[k] for k in ("brief", "spec", "tasks")))
+    center = config.get("command_center") or {}
+    print("  cmd center    %s" % (
+        "autostart on  -> http://127.0.0.1:%d" % center.get("port", 7717)
+        if center.get("autostart") else "autostart off"))
 
 
 def cmd_govern(args):
@@ -453,6 +457,10 @@ def cmd_config(args):
                  % state.get("stage"))
 
     config = dict(common.DEFAULT_CONFIG)
+    # The Command Center setting is not part of the governed layout, and this
+    # rewrites the whole file: carry it across, or a --preset would silently
+    # switch off a dashboard somebody turned on.
+    config["command_center"] = dict(common.load_config()["command_center"])
     if args.detect:
         name, marker = detect_layout()
         if not name:

@@ -27,13 +27,18 @@ Zero dependencies: stdlib only, no CDN, no fonts fetched, no telemetry.
 import argparse
 import json
 import os
+import signal
+import socket
+import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import cf_common  # noqa: E402  (sys.path must be set before this import)
 import cf_events  # noqa: E402  (sys.path must be set before this import)
 
 DEFAULT_OUT = "command-center.html"
 DEFAULT_PORT = 7717
+PID_BASENAME = "command-center.pid"
 
 PAGE = """<!doctype html>
 <html lang="en" data-theme="dark">
@@ -587,6 +592,99 @@ def serve(port=DEFAULT_PORT, cwd=None):
         print("\nstopped.")
     finally:
         server.server_close()
+        try:                                  # drop the pidfile we are named in
+            with open(pid_path(base), "r", encoding="utf-8") as f:
+                mine = int(f.read().strip()) == os.getpid()
+            if mine:
+                os.remove(pid_path(base))
+        except (OSError, ValueError):
+            pass                              # not ours, or never there
+    return 0
+
+
+def pid_path(cwd=None):
+    return os.path.join(cf_common.state_dir(cwd or os.getcwd()), PID_BASENAME)
+
+
+def port_is_free(port):
+    """True if we could bind it.
+
+    Deliberately no SO_REUSEADDR: a port someone else is listening on must read
+    as taken, not as ours to share.
+    """
+    probe = socket.socket()
+    try:
+        probe.bind(("127.0.0.1", port))
+        return True
+    except OSError:
+        return False
+    finally:
+        probe.close()
+
+
+def autostart(cwd=None):
+    """What the SessionStart hook runs. Returns 0 on every path, always.
+
+    It fires before a human has typed anything, so nothing here is worth
+    interrupting a session for: no project, no consent, a port already taken,
+    or a spawn that will not spawn all mean the same thing - do nothing,
+    quietly. The port IS the lock, so a second session finds the first
+    session's server and shares it rather than starting a rival.
+    """
+    base = cwd or os.getcwd()
+    if not os.path.isdir(cf_common.state_dir(base)):
+        return 0                              # not a CrunchFlow project
+    settings = cf_common.load_config(base).get("command_center") or {}
+    if settings.get("autostart") is not True:
+        return 0                              # nobody asked for a server
+    port = settings.get("port") or DEFAULT_PORT
+    if not port_is_free(port):
+        # Our own server from an earlier session, or a stranger. Neither is
+        # ours to evict, and both mean there is nothing left to do.
+        return 0
+
+    command = [sys.executable, os.path.abspath(__file__),
+               "--serve", "--port", str(port)]
+    options = {"cwd": base, "stdin": subprocess.DEVNULL,
+               "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    if os.name == "nt":
+        options["creationflags"] = (subprocess.DETACHED_PROCESS |
+                                    subprocess.CREATE_NEW_PROCESS_GROUP)
+    else:
+        options["start_new_session"] = True
+    try:
+        child = subprocess.Popen(command, **options)
+        with open(pid_path(base), "w", encoding="utf-8") as f:
+            f.write(str(child.pid))
+    except (OSError, ValueError):
+        return 0                              # a dashboard is never worth a crash
+    print("CrunchFlow Command Center  ->  http://127.0.0.1:%d" % port)
+    return 0
+
+
+def stop(cwd=None):
+    """Stop the server this project autostarted, if it is still up."""
+    base = cwd or os.getcwd()
+    path = pid_path(base)
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            pid = int(f.read().strip())
+    except (OSError, ValueError):
+        print("Command Center: not running.")
+        return 0
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/PID", str(pid), "/F", "/T"],
+                           capture_output=True)
+        else:
+            os.kill(pid, signal.SIGTERM)
+    except OSError:
+        pass                                  # already gone; the pidfile was stale
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+    print("Command Center: stopped.")
     return 0
 
 
@@ -596,9 +694,17 @@ def main():
     parser.add_argument("--out", default=DEFAULT_OUT, help="output HTML path")
     parser.add_argument("--serve", action="store_true",
                         help="serve it live on 127.0.0.1 instead of writing a file")
+    parser.add_argument("--autostart", action="store_true",
+                        help="start it detached IF this project opted in")
+    parser.add_argument("--stop", action="store_true",
+                        help="stop the server this project autostarted")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     args = parser.parse_args()
 
+    if args.autostart:
+        return autostart()
+    if args.stop:
+        return stop()
     if args.serve:
         return serve(args.port)
     path = write(args.out)

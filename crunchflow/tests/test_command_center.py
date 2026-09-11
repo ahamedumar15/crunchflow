@@ -15,10 +15,13 @@ them:
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import helpers as h  # noqa: E402
@@ -28,6 +31,7 @@ CENTER = os.path.join(h.ROOT, "scripts", "cf_center.py")
 INDEX = os.path.join(h.ROOT, "scripts", "cf_index.py")
 
 sys.path.insert(0, os.path.join(h.ROOT, "scripts"))
+import cf_common  # noqa: E402
 import cf_events  # noqa: E402
 
 SPEC = """# Spec: item store
@@ -290,12 +294,237 @@ class ServerSafetyTest(unittest.TestCase):
             self.assertNotIn(verb, source)
 
     def test_neither_script_opens_anything_for_writing(self):
-        """cf_events is a pure reader; cf_center writes only its own HTML."""
+        """cf_events is a pure reader.
+
+        cf_center writes exactly two things: its own HTML page, and the pidfile
+        recording the server it spawned - which exists so the server it starts
+        has an off switch. Neither is project state, and neither goes near
+        state.json or the audit trail.
+        """
         with open(EVENTS, encoding="utf-8") as f:
             self.assertNotIn('"w"', f.read())
         with open(CENTER, encoding="utf-8") as f:
-            writes = re.findall(r'open\([^)]*"w"', f.read())
-        self.assertEqual(len(writes), 1, "cf_center should write only the page")
+            # Per line, not per balanced paren: open(pid_path(base), "w") is a
+            # write, and a pattern that stops at the first ) cannot see it.
+            writes = re.findall(r'open\(.*?"w"', f.read())
+        self.assertEqual(len(writes), 2,
+                         "cf_center should write only its page and its pidfile")
+
+
+def free_port():
+    """A port nothing is listening on, released before we hand it back."""
+    probe = socket.socket()
+    probe.bind(("127.0.0.1", 0))
+    port = probe.getsockname()[1]
+    probe.close()
+    return port
+
+
+def listening(port, timeout=10.0):
+    """Wait for the server to accept a connection. False if it never does."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        probe = socket.socket()
+        probe.settimeout(0.25)
+        try:
+            probe.connect(("127.0.0.1", port))
+            return True
+        except OSError:
+            time.sleep(0.05)
+        finally:
+            probe.close()
+    return False
+
+
+class AutostartConfigTest(unittest.TestCase):
+    """`command_center` in .crunchflow/config.json.
+
+    Installing the plugin must never silently open a listening socket, so the
+    default is off and a human turns it on per project. The parser is as
+    tolerant as the rest of load_config: a malformed value is ignored, never
+    fatal, because a typo in a dashboard setting must not brick a pipeline.
+    """
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.cwd = self._tmp.name
+        self.addCleanup(self._tmp.cleanup)
+        os.makedirs(os.path.join(self.cwd, ".crunchflow"))
+
+    def write_config(self, block):
+        with open(os.path.join(self.cwd, ".crunchflow", "config.json"), "w",
+                  encoding="utf-8") as f:
+            json.dump({"command_center": block}, f)
+
+    def settings(self):
+        return cf_common.load_config(self.cwd)["command_center"]
+
+    def test_autostart_is_off_until_a_human_switches_it_on(self):
+        self.assertEqual(self.settings(), {"autostart": False, "port": 7717})
+
+    def test_a_project_can_switch_it_on_and_move_the_port(self):
+        self.write_config({"autostart": True, "port": 8123})
+        self.assertEqual(self.settings(), {"autostart": True, "port": 8123})
+
+    def test_a_non_boolean_autostart_does_not_count_as_consent(self):
+        """A string is not a human saying yes, and 1 is not either."""
+        for value in ("yes", 1, "true", None, []):
+            self.write_config({"autostart": value})
+            self.assertIs(self.settings()["autostart"], False, repr(value))
+
+    def test_an_unusable_port_falls_back_to_the_default(self):
+        for value in (80, 0, 99999, "7717", -1, None):
+            self.write_config({"autostart": True, "port": value})
+            self.assertEqual(self.settings()["port"], 7717, repr(value))
+
+    def test_the_config_display_says_whether_the_dashboard_is_on(self):
+        """You should be able to check whether a socket will open, not assume."""
+        self.assertIn("autostart off", h.cf(self.cwd, "config").stdout)
+        self.write_config({"autostart": True, "port": 8123})
+        shown = h.cf(self.cwd, "config").stdout
+        self.assertIn("autostart on", shown)
+        self.assertIn("8123", shown)
+
+    def test_changing_the_governed_layout_leaves_the_dashboard_alone(self):
+        """cf_state config rewrites the whole file from the defaults. The
+        dashboard setting is not part of the governed layout, so an unrelated
+        --preset must not silently switch off a server someone turned on."""
+        self.write_config({"autostart": True, "port": 8123})
+        h.cf(self.cwd, "config", "--preset", "java")
+        config = cf_common.load_config(self.cwd)
+        self.assertEqual(config["command_center"],
+                         {"autostart": True, "port": 8123})
+        self.assertIn("src/main/java", config["code_roots"])
+
+    def test_a_command_center_block_that_is_not_an_object_is_ignored(self):
+        self.write_config("on")
+        self.assertEqual(self.settings(), {"autostart": False, "port": 7717})
+
+
+class AutostartTest(unittest.TestCase):
+    """cf_center.py --autostart - what the SessionStart hook runs.
+
+    Every path through it must exit 0. It is wired to session start, so a
+    failure here would greet a human with an error before they have typed
+    anything, and a dashboard is never worth that.
+    """
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.cwd = self._tmp.name
+        self.addCleanup(self._tmp.cleanup)
+        self.port = free_port()
+
+    def center(self, *args, cwd=None):
+        return subprocess.run([sys.executable, CENTER] + list(args),
+                              cwd=cwd or self.cwd, capture_output=True, text=True)
+
+    def enable(self, port=None):
+        h.cf(self.cwd, "init", "--idea", "item store")
+        path = os.path.join(self.cwd, ".crunchflow", "config.json")
+        try:
+            with open(path, encoding="utf-8") as f:
+                config = json.load(f)
+        except (OSError, ValueError):
+            config = {}
+        config["command_center"] = {"autostart": True, "port": port or self.port}
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(config, f)
+
+    def start(self):
+        self.addCleanup(self.center, "--stop")
+        result = self.center("--autostart")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result
+
+    def pidfile(self):
+        return os.path.join(self.cwd, ".crunchflow", "command-center.pid")
+
+    # -- the cases where it must do nothing at all ---------------------------
+
+    def test_it_does_nothing_outside_a_crunchflow_project(self):
+        result = self.center("--autostart")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(os.path.exists(self.pidfile()))
+
+    def test_it_does_nothing_while_autostart_is_off(self):
+        h.cf(self.cwd, "init", "--idea", "item store")
+        result = self.center("--autostart")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(os.path.exists(self.pidfile()))
+        self.assertFalse(listening(self.port, timeout=1.0))
+
+    def test_a_malformed_config_cannot_fail_a_session_start(self):
+        h.cf(self.cwd, "init", "--idea", "item store")
+        with open(os.path.join(self.cwd, ".crunchflow", "config.json"), "w",
+                  encoding="utf-8") as f:
+            f.write("{ not json at all")
+        self.assertEqual(self.center("--autostart").returncode, 0)
+
+    def test_it_stands_aside_when_something_already_holds_the_port(self):
+        """A stranger on the port is not ours to evict, nor to crash on."""
+        squatter = socket.socket()
+        squatter.bind(("127.0.0.1", self.port))
+        squatter.listen(1)
+        self.addCleanup(squatter.close)
+        self.enable()
+        result = self.center("--autostart")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(os.path.exists(self.pidfile()))
+
+    def test_stop_is_harmless_when_nothing_is_running(self):
+        h.cf(self.cwd, "init", "--idea", "item store")
+        self.assertEqual(self.center("--stop").returncode, 0)
+
+    # -- the case where it actually serves -----------------------------------
+
+    def test_it_serves_the_live_event_model_and_stop_shuts_it_down(self):
+        self.enable()
+        self.start()
+        self.assertTrue(listening(self.port), "no server came up")
+        with urllib.request.urlopen(
+                "http://127.0.0.1:%d/api/model" % self.port, timeout=5) as response:
+            model = json.loads(response.read().decode("utf-8"))
+        self.assertEqual(model["schema"], cf_events.SCHEMA)
+        self.assertIn("governance", model)
+
+        self.assertEqual(self.center("--stop").returncode, 0)
+        self.assertFalse(listening(self.port, timeout=5.0), "server outlived --stop")
+        self.assertFalse(os.path.exists(self.pidfile()))
+
+    def test_a_second_session_shares_the_server_the_first_one_started(self):
+        self.enable()
+        self.start()
+        self.assertTrue(listening(self.port))
+        with open(self.pidfile(), encoding="utf-8") as f:
+            first = f.read().strip()
+
+        result = self.center("--autostart")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with open(self.pidfile(), encoding="utf-8") as f:
+            self.assertEqual(f.read().strip(), first, "a second server was started")
+
+    def test_serving_a_run_never_touches_state_or_the_audit_trail(self):
+        """The reader claim, proved by bytes rather than by reading the source."""
+        self.enable()
+        state = os.path.join(self.cwd, ".crunchflow", "state.json")
+        audit = os.path.join(self.cwd, ".crunchflow", "audit.jsonl")
+        before = {}
+        for path in (state, audit):
+            if os.path.exists(path):
+                with open(path, "rb") as f:
+                    before[path] = f.read()
+
+        self.start()
+        self.assertTrue(listening(self.port))
+        with urllib.request.urlopen(
+                "http://127.0.0.1:%d/" % self.port, timeout=5) as response:
+            self.assertIn(b"CrunchFlow Command Center", response.read())
+        self.center("--stop")
+
+        for path, body in before.items():
+            with open(path, "rb") as f:
+                self.assertEqual(f.read(), body, "%s was modified" % path)
 
 
 if __name__ == "__main__":
