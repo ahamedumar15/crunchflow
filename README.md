@@ -1,7 +1,7 @@
 # CrunchFlow 📡
 
 [![CI](https://github.com/ahamedumar15/crunchflow/actions/workflows/ci.yml/badge.svg)](https://github.com/ahamedumar15/crunchflow/actions/workflows/ci.yml)
-[![tests](https://img.shields.io/badge/governance%20tests-124-brightgreen)](crunchflow/tests)
+[![tests](https://img.shields.io/badge/governance%20tests-369-brightgreen)](crunchflow/tests)
 [![python](https://img.shields.io/badge/python-3.9%20%E2%80%93%203.13-blue)](https://github.com/ahamedumar15/crunchflow/actions/workflows/ci.yml)
 [![license](https://img.shields.io/badge/license-MIT-black)](LICENSE)
 [![dependencies](https://img.shields.io/badge/dependencies-0-blueviolet)](crunchflow/scripts)
@@ -118,20 +118,35 @@ Prefixes only, never globs: a deny has to be explainable by reading one string.
 /crunchflow:crunch "idea"
   1. Analyst            -> docs/01-brief.md
   2. Architect ×3       -> compete (speed / simplicity / scalability)
-     Judge              -> merges best -> docs/02-spec.md + SPEC SCORE
+                           each briefed with the requirement slice; designs are
+                           a delta over the brief, not a restatement of it
+     Judge              -> merges best -> docs/02-spec.md
+     cf_lint.py         -> measures 6 of the 10 SPEC SCORE points
   3. HUMAN GATE         -> you review/edit, then /crunchflow:crunch-approve
                            (approval records sha256(docs/02-spec.md))
   4. Planner            -> docs/03-tasks.md (tasks + test criteria + allowed files)
   5. Developer (TDD)    -> failing test first -> code until green
+                           briefed with its ACs verbatim + its files' contents
   6. QA (trusts nobody) -> own tests + mutation spot-check + smoke test
                            failures -> back to Developer (max 3 heal loops)
-  7. Release            -> docs/04-qa-report.md + dashboard.html
+  7. cf_trace.py        -> FR -> AC -> task -> code -> test, resolved mechanically
+     Release            -> narrates it -> docs/04-qa-report.md + dashboard.html
 ```
 
 Stage order is not a suggestion in a prompt: `cf_state.py` holds a transition
 table and refuses illegal edges, and each stage requires the previous stage's
-artefact to exist on disk. You cannot reach the approval gate without a spec,
-because there would be nothing to approve.
+artefact to exist on disk — and to be **inside its budget** (brief ≤ 80 lines,
+each design ≤ 120, spec ≤ 150, ≤ 7 tasks, QA report ≤ 60). You cannot reach the
+approval gate without a spec, because there would be nothing to approve; you
+cannot reach it with a 400-line spec either, because nobody reads those.
+
+**Half the SPEC SCORE is measured, not self-reported.** `cf_lint.py` decides
+six of the ten checks mechanically — FR/AC coverage in both directions, an
+edge-case criterion per requirement, the boot and test commands, non-goals
+restated, the line budget. The Judge scores the four that need judgement and is
+told it may not award a measured point. The number you see at the gate comes
+back split, so you know which half is evidence:
+`6/6 measured + 3/4 judged = 9/10`.
 
 ## Why prompts aren't enough (and what is)
 
@@ -151,9 +166,71 @@ Prompts are suggestions; **hooks are physics**. `hooks/gate.py` runs before ever
 
 **The honest boundary** — set out in full, with the failures we have already had, in **[THREAT_MODEL.md](THREAT_MODEL.md)**. Two limits are worth stating here. (1) **Bash governance is defence in depth, not containment.** A shell is an open-ended language: the gate parses the constructs that actually write files, and it denies the obvious bypass — `echo "fixed" > src/app.py` from an actor that may not write `src/app.py` — but it does not track `cd`, so `cd elsewhere && …` moves the goalposts, and a determined author will always find a construct the parser doesn't model. What changed is that the bypass is no longer *free*. (2) **`/crunchflow:crunch-approve` is the workflow gate.** `cf_state.py approve` flips the approval flag, hash-binds the spec and records the commands it authorises; any actor that can run the script could flip it, so the human step is a flow the pipeline is built around, not a cryptographic lock. And a human who approves a spec without reading its `How to run` section has authorised whatever it says — `approve` prints both commands back to you for exactly that reason. The genuine *physics* is the code-lock-until-approved, the spec-hash binding, and the per-task scope guard on the write paths — that is what no prompt can talk past.
 
+## Governed *and* cheap to run
+
+Governance costs context: seven agents, each reading the documents the last one
+wrote. The expensive version of that is every agent loading every artifact — the
+spec read whole by the Planner, again by the Developer on every task, again by
+QA, again by Release, to use about 15% of it each time.
+
+So nothing here re-reads a document to find part of it. A deterministic
+extraction layer parses the artifacts once into `.crunchflow/context/`, and each
+agent is handed exactly its slice:
+
+```
+python <plugin>/scripts/cf_index.py build     # requirements / tasks / qa-findings / symbols
+python <plugin>/scripts/cf_index.py verify    # are the indices current?
+python <plugin>/scripts/cf_brief.py developer --task T3
+python <plugin>/scripts/cf_trace.py           # FR -> AC -> task -> code -> test
+```
+
+- **Pre-flight briefings.** A Developer used to spend its first turns discovering
+  things already known — reading the spec for its four criteria, globbing its
+  files, resolving a Python launcher by trying three. It is now handed its
+  acceptance criteria **in the approved spec's exact words**, each allowed file's
+  content (small) or signatures with line ranges (large), the resolved launcher
+  and the authorised commands. In the worked example a task's AC slice is **178
+  tokens against a 969-token spec read**.
+- **Bounded replies.** Every agent answers in a declared shape that a script
+  parses — `VERDICT: FAIL`, not a paragraph the orchestrator has to interpret.
+  All 14 replies in a four-task run total ~400 tokens. `CONCERNS` is the one
+  field that is never truncated and never counted: a bound must not be able to
+  silence a developer who thinks the spec is wrong.
+- **Narrow state reads.** `cf_state.py show --projection status` returns the
+  stage, the last ten audit entries and a count of every event type — **545
+  tokens where the raw dump is 19,475**. The full trail stays on disk, where it
+  belongs.
+- **Differential QA.** On a heal loop the spec is byte-frozen, so the criteria QA
+  would derive tests from are provably the ones it already derived tests from.
+  It reuses them and authors only what is uncovered. The full suite, the mutation
+  spot-check and the smoke test still run **every loop** — what gets trimmed is
+  duplicated authoring, never the part that grades the developer.
+- **Mechanical traceability.** `cf_trace.py` resolves the chain by ID lookup and
+  writes the table itself. It marks what does not resolve rather than filling it
+  in, and **refuses outright** if the index was built from a spec that is not the
+  approved one. The artifact whose whole purpose is to be trustworthy is no
+  longer one a model could complete plausibly.
+
+The safety property throughout: a briefing is a faster route to the same
+information, never a wider one. Every index is sha-bound to the documents it came
+from and **verified on read** — if the spec on disk is not the approved spec,
+`cf_brief` and `cf_trace` refuse to produce anything at all, which is the same
+condition on which the gate is already denying code writes.
+
 ## Test the governance layer
 
-The enforcement code is itself under test — **124 tests** covering every gate rule, the state machine's legal transitions and artefact preconditions, the spec-hash binding (tamper → denied → restore → allowed), Bash write-target governance (including QA's seven ways of trying to reach `src/`, eight ordinary commands that must *not* trip it, and every rule re-checked with the hook running from a different working directory), configurable code/test roots (the same rules driven against a Java layout, longest-prefix classification, a config that cannot move mid-run), governed sessions (scope enforcement through both the file tools and the shell, the pipeline machinery refused mid-session, an unrestricted session that denies nothing but records everything), the request-file budget, path-traversal refusal, the mutation round-trip and its crash window, transcript-derived usage, a parallel-writers regression, gate-bypass hardening (UTF-8 BOM stdin, case-varied paths on case-insensitive filesystems), and the lint rules CI enforces, checked offline with nothing but the stdlib so a zero-dependency project can still catch them before pushing:
+The enforcement code is itself under test — **369 tests** covering every gate rule, the state machine's legal transitions, artefact preconditions and budgets, the spec-hash binding (tamper → denied → restore → allowed), Bash write-target governance (including QA's seven ways of trying to reach `src/`, eight ordinary commands that must *not* trip it, and every rule re-checked with the hook running from a different working directory), configurable code/test roots (the same rules driven against a Java layout, longest-prefix classification, a config that cannot move mid-run), governed sessions (scope enforcement through both the file tools and the shell, the pipeline machinery refused mid-session, an unrestricted session that denies nothing but records everything), the request-file budget, path-traversal refusal, the mutation round-trip and its crash window, transcript-derived usage, a parallel-writers regression, and gate-bypass hardening (UTF-8 BOM stdin, case-varied paths on case-insensitive filesystems).
+
+The context layer is held to the same standard, because a shortcut that quietly
+widens what an agent sees would be a governance hole wearing an optimisation's
+clothes: the spec linter's six measured checks and the four it refuses to guess
+at, index staleness and **approval inheritance** (an index built from an
+unapproved spec reports `untrusted` and is never handed over), briefings that
+refuse rather than improvise, QA independence re-asserted on every heal loop,
+traceability gaps that must surface as gaps, and a set of anti-drift checks that
+fail if a prompt ever tells an agent to go looking for something its briefing
+already contains. Plus the lint rules CI enforces, checked offline with nothing
+but the stdlib so a zero-dependency project can still catch them before pushing:
 
 ```
 cd crunchflow
@@ -164,8 +241,43 @@ CI runs the whole suite on **Ubuntu, Windows and macOS × Python 3.9–3.13** �
 
 ## What's in the box
 
-7 agent definitions (9 pipeline roles — the architect runs ×3), 5 commands, 2 skills (spec-writing, task-decomposition), 2 `PreToolUse` hook matchers plus a `Stop` hook, 4 plain-Python scripts (`cf_state.py` single-writer state API, `cf_common.py` shared helpers, `mutate.py`, `dashboard.py`), and a stdlib-only test suite for the governance layer itself. **Zero dependencies, no network calls, no telemetry** — you can audit the whole governance layer in twenty minutes. Cheap models on analysis/reporting stages, strong models on design/code/verify — measured per-stage timing and real token counts on the dashboard. MIT licensed.
+7 agent definitions (9 pipeline roles — the architect runs ×3), 5 commands, 2 skills, 2 `PreToolUse` hook matchers plus a `Stop` hook, and 9 plain-Python scripts:
+
+| Script | What it does |
+|---|---|
+| `cf_state.py` | single-writer state API — the only thing that writes `.crunchflow/` |
+| `hooks/gate.py` | the referee; runs before every write and every Bash command |
+| `cf_index.py` | builds the derived context index, sha-bound to its sources |
+| `cf_brief.py` | assembles an agent's briefing from that index |
+| `cf_handoff.py` | parses agent replies into fields, so nothing is inferred |
+| `cf_lint.py` | measures six of the ten SPEC SCORE points |
+| `cf_trace.py` | resolves FR → AC → task → code → test |
+| `mutate.py` | QA's mutation spot-check, outside Claude's editing tools |
+| `dashboard.py` | renders the run from state + audit trail |
+
+The two skills carry the *reasoning* behind the rules; the rules themselves live
+in the prompts and the linter, in exactly one place each, with tests that fail if
+a skill ever restates one. **Zero dependencies, no network calls, no telemetry** —
+you can audit the whole governance layer in an afternoon. Cheap models on
+analysis and reporting, strong models on design, code and verification. Stage
+durations, turns and token counts are measured from the audit trail and the
+harness transcript (`cf_state.py timings`), never estimated by a model. MIT
+licensed.
 
 ## Roadmap
 
-Full mutation coverage (mutmut), parallel task developers scheduled off the per-task `allowed_files` conflict graph, signed provenance attestations (which model wrote which line, against which approved requirement), and adapters for other AI coding tools (all logic is markdown + JSON + plain Python — nothing Claude-specific in the governance layer).
+Full mutation coverage (mutmut), parallel task developers scheduled off the
+per-task `allowed_files` conflict graph — `cf_index.py` already computes that
+overlap, so the scheduler is the missing half — signed provenance attestations
+(which model wrote which line, against which approved requirement), and adapters
+for other AI coding tools (all logic is markdown + JSON + plain Python — nothing
+Claude-specific in the governance layer).
+
+Nearer term, and openly unfinished: symbol extraction is exact for Python (`ast`)
+and a **labelled approximation** for JavaScript, TypeScript, Java, Go and Ruby —
+regex matchers that find declarations but cannot know where a body ends, so they
+say so rather than pretending otherwise. Rust, C# and PHP have no matcher yet and
+fall back to handing over the file. And the six scripts that parse the pipeline's
+own Markdown are deliberately tolerant, which means an artifact written in an
+unusual shape degrades quietly rather than loudly; the linter's coverage check is
+currently the only cross-validation of that.
