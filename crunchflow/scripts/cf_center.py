@@ -58,103 +58,114 @@ HEARTBEAT_SECONDS = 15
 # cf_events.py under test; nothing here recomputes a fact, so the page
 # cannot disagree with the recording it is drawing.
 STORY_CSS = """
-/* ── the storyboard ──────────────────────────────────────────────── */
+/* the masthead */
 .top{
-  position:sticky;top:0;z-index:20;display:flex;align-items:center;gap:var(--s-4);
-  padding:13px var(--s-6);border-bottom:1px solid var(--border);
-  background:rgba(11,16,32,.86);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
+  position:sticky;top:0;z-index:20;
+  display:grid;grid-template-columns:auto minmax(0,1fr) auto;
+  grid-template-areas:"brand idea meta";
+  align-items:center;gap:var(--s-2) var(--s-4);
+  padding:12px var(--gutter);border-bottom:1px solid var(--border);
+  background:rgba(14,15,18,.88);
+  backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
 }
-.brand{font-weight:700;letter-spacing:-.02em}
-.brand b{color:var(--primary)}
-.idea{color:var(--muted);font-size:13px;max-width:44ch;overflow:hidden;
-  text-overflow:ellipsis;white-space:nowrap}
-.grow{flex:1}
-.clock{font-family:var(--mono);font-size:13px;color:var(--muted)}
-.conn{display:flex;align-items:center;gap:7px;font-size:12px;color:var(--muted)}
+.brand{grid-area:brand;font-size:var(--f-3);font-weight:700;letter-spacing:-.02em}
+.brand b{color:var(--live);font-weight:700}
+.idea{
+  grid-area:idea;color:var(--muted);font-size:var(--f-2);min-width:0;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+}
+.meta{grid-area:meta;display:flex;align-items:center;gap:var(--s-3);flex:none}
+.clock{font-family:var(--mono);font-size:var(--f-2);color:var(--muted)}
+.conn{display:flex;align-items:center;gap:7px;font-size:var(--f-1);color:var(--muted)}
 .conn i{width:7px;height:7px;border-radius:50%;background:var(--muted);flex:none}
 .conn[data-mode=live] i{background:var(--ok);animation:ping 2.4s ease-out infinite}
-.conn[data-mode=replay] i{background:var(--primary)}
+.conn[data-mode=replay] i{background:var(--live)}
 @keyframes ping{
-  0%{box-shadow:0 0 0 0 rgba(34,197,94,.55)}
-  70%{box-shadow:0 0 0 7px rgba(34,197,94,0)}
-  100%{box-shadow:0 0 0 0 rgba(34,197,94,0)}
+  0%{box-shadow:0 0 0 0 rgba(63,185,80,.5)}
+  70%{box-shadow:0 0 0 7px rgba(63,185,80,0)}
+  100%{box-shadow:0 0 0 0 rgba(63,185,80,0)}
 }
 button.ghost{
   background:var(--surface-2);color:var(--text);border:1px solid var(--border);
-  border-radius:999px;padding:6px 14px;font:inherit;font-size:12px;font-weight:600;
-  cursor:pointer;white-space:nowrap;
+  border-radius:var(--r-pill);padding:6px 14px;font:inherit;font-size:var(--f-1);
+  font-weight:600;cursor:pointer;white-space:nowrap;
   transition:border-color var(--t-fast),color var(--t-fast),background var(--t-fast);
 }
-button.ghost:hover{border-color:var(--primary)}
-button.ghost[aria-pressed=true]{border-color:var(--primary);color:var(--primary)}
+button.ghost:hover{border-color:var(--live);color:var(--live)}
+button.ghost[aria-pressed=true]{border-color:var(--live);color:var(--live)}
 
 main{
-  display:grid;grid-template-columns:minmax(0,1fr) minmax(250px,330px);
-  gap:var(--s-6);padding:var(--s-6) var(--s-6) var(--s-7);align-items:start;
+  display:grid;grid-template-columns:minmax(0,1fr) minmax(230px,300px);
+  gap:var(--s-6);padding:var(--s-6) var(--gutter) var(--s-7);align-items:start;
 }
 
-/* ── the activity rail ───────────────────────────────────────────── */
-.rail{position:sticky;top:74px;min-width:0}
+/* the activity rail */
+.rail{position:sticky;top:calc(var(--top-h,58px) + var(--s-4));min-width:0}
 .rail ol{
-  list-style:none;margin:var(--s-3) 0 0;padding:0;
-  max-height:calc(100vh - 300px);overflow:auto;
+  list-style:none;margin:var(--s-3) 0 0;padding:0;min-height:60px;
+  max-height:calc(100vh - var(--top-h,58px) - var(--foot-h,150px) - 80px);
+  overflow:auto;
 }
 .rail li{
-  display:grid;grid-template-columns:44px 7px minmax(0,1fr);gap:9px;
-  align-items:baseline;padding:4px 0;font-size:12px;
+  display:grid;grid-template-columns:42px 7px minmax(0,1fr);gap:9px;
+  align-items:baseline;padding:4px 0;font-size:var(--f-2);
   animation:slide var(--t-fast) var(--ease) both;
 }
-@keyframes slide{from{opacity:0;transform:translateY(7px)}to{opacity:1;transform:none}}
-.rail .tm{font-family:var(--mono);font-size:11px;color:var(--muted);opacity:.7}
+@keyframes slide{from{opacity:0}to{opacity:1}}
+.rail .tm{font-family:var(--mono);font-size:var(--f-1);color:var(--muted)}
 .rail .dot{width:7px;height:7px;border-radius:50%;background:var(--muted);
   transform:translateY(3px)}
 .rail li[data-sev=ok] .dot{background:var(--ok)}
 .rail li[data-sev=warn] .dot{background:var(--warn)}
 .rail li[data-sev=deny] .dot,.rail li[data-sev=critical] .dot{background:var(--danger)}
-.rail .tx{color:var(--text);opacity:.8;overflow:hidden;text-overflow:ellipsis}
-.rail li[data-sev=deny] .tx{color:#ffc0c0;opacity:.95}
+.rail .tx{color:var(--text);opacity:.85;overflow:hidden;text-overflow:ellipsis}
+.rail li[data-sev=deny] .tx{color:#FFB3A6;opacity:1}
+.empty{
+  margin:var(--s-3) 0 0;border:1px dashed var(--border);border-radius:var(--r-sm);
+  padding:var(--s-4);color:var(--muted);font-size:var(--f-2);line-height:1.5;
+}
 
-/* ── foot: timeline + growth ─────────────────────────────────────── */
+/* the foot: how long each stage took, and what the run produced */
 footer{
   position:sticky;bottom:0;border-top:1px solid var(--border);
-  padding:var(--s-4) var(--s-6);
-  background:rgba(11,16,32,.92);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
+  padding:var(--s-4) var(--gutter);background:rgba(14,15,18,.92);
+  backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
 }
-.timeline{display:flex;gap:2px;height:8px;border-radius:999px;overflow:hidden;
-  background:var(--surface-2)}
+.timeline{display:flex;gap:2px;height:6px;border-radius:var(--r-pill);
+  overflow:hidden;background:var(--surface-2)}
 .timeline span{
   min-width:3px;background:var(--border);cursor:pointer;
   transition:flex-grow var(--t-slow) var(--ease),background var(--t-fast) var(--ease);
 }
-.timeline span:hover{background:var(--primary)}
-.tl-labels{display:flex;gap:var(--s-4);margin-top:9px;font-size:11px;
-  color:var(--muted);flex-wrap:wrap}
-.tl-labels b{color:var(--text);font-weight:600;font-family:var(--mono);opacity:.85}
-.growth{display:flex;gap:var(--s-6);margin-top:var(--s-4);flex-wrap:wrap}
-.growth div{display:flex;flex-direction:column;gap:2px}
-.growth .n{font-size:19px;font-weight:650;letter-spacing:-.02em}
-.growth .l{font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted)}
+.timeline span:hover{background:var(--live)}
+.tl-labels{display:flex;gap:var(--s-2) var(--s-4);margin-top:9px;
+  font-size:var(--f-1);color:var(--muted);flex-wrap:wrap}
+.tl-labels b{color:var(--text);font-weight:500;font-family:var(--mono)}
 
-/* ── replay transport ────────────────────────────────────────────── */
-.transport{display:flex;align-items:center;gap:var(--s-3);margin-top:var(--s-4)}
-.transport input[type=range]{flex:1;accent-color:var(--primary);height:4px}
-.transport .at{font-family:var(--mono);font-size:11px;color:var(--muted);min-width:62px}
+/* replay transport */
+.transport{display:flex;align-items:center;gap:var(--s-2);margin-top:var(--s-4);
+  flex-wrap:wrap}
+.transport input[type=range]{flex:1 1 160px;min-width:110px;accent-color:var(--live);
+  height:4px}
+.transport .at{font-family:var(--mono);font-size:var(--f-1);color:var(--muted);
+  min-width:58px}
 .follow{
-  position:fixed;left:50%;transform:translateX(-50%);bottom:150px;z-index:30;
+  position:fixed;left:50%;transform:translateX(-50%);
+  bottom:calc(var(--foot-h,150px) + var(--s-4));z-index:30;
   animation:reveal var(--t-fast) var(--ease) both;
 }
-.empty{
-  border:1px dashed var(--border);border-radius:var(--r-lg);padding:var(--s-6);
-  text-align:center;color:var(--muted);margin-bottom:var(--s-5);
-}
-.empty b{color:var(--text);display:block;margin-bottom:6px;font-size:15px}
 
 @media (max-width:980px){
-  main{grid-template-columns:minmax(0,1fr);padding:var(--s-4)}
+  main{grid-template-columns:minmax(0,1fr);gap:var(--s-5);
+       padding:var(--s-5) var(--gutter) var(--s-6)}
   .rail{position:static;order:2}
-  .rail ol{max-height:320px}
-  .lenses{grid-template-columns:1fr}
-  .idea{display:none}
+  .rail ol{max-height:300px}
+}
+@media (max-width:720px){
+  .top{grid-template-columns:minmax(0,1fr) auto;
+       grid-template-areas:"brand meta" "idea idea"}
+  footer{position:static}
+  .follow{bottom:var(--s-4)}
 }
 """
 
@@ -361,6 +372,7 @@ function renderRail(visible) {
     list.appendChild(li);
   }
   railShown = visible.length;
+  $('rail-empty').hidden = visible.length > 0;
   list.scrollTop = list.scrollHeight;
 }
 
@@ -549,6 +561,26 @@ function goLive() {
   };
 }
 
+/* The masthead and the foot are sticky, so their real heights decide how tall
+   the rail may be and where "Jump to live" sits. Measured, never guessed. */
+function trackChrome() {
+  const root = document.documentElement;
+  const top = document.querySelector('.top');
+  const foot = document.querySelector('footer');
+  const set = () => {
+    root.style.setProperty('--top-h', top.offsetHeight + 'px');
+    root.style.setProperty('--foot-h', foot.offsetHeight + 'px');
+  };
+  set();
+  if (window.ResizeObserver) {
+    const watch = new ResizeObserver(set);
+    watch.observe(top);
+    watch.observe(foot);
+  }
+  window.addEventListener('resize', set, { passive: true });
+}
+
+trackChrome();
 renderAll();
 goLive();
 if (DEMO) enterReplay();
@@ -571,10 +603,11 @@ PAGE = ("""<!doctype html>
 <header class="top">
   <div class="brand">Crunch<b>Flow</b></div>
   <div class="idea" id="idea"></div>
-  <div class="grow"></div>
-  <div class="conn" id="conn"><i></i><span></span></div>
-  <div class="clock" id="clock">--:--</div>
-  <button class="ghost" id="replay" aria-pressed="false">Replay</button>
+  <div class="meta">
+    <div class="conn" id="conn"><i></i><span></span></div>
+    <div class="clock" id="clock">--:--</div>
+    <button class="ghost" id="replay" aria-pressed="false">Replay</button>
+  </div>
 </header>
 
 <main>
@@ -582,6 +615,8 @@ PAGE = ("""<!doctype html>
   <aside class="rail">
     <h2 class="eyebrow">Activity</h2>
     <ol id="rail"></ol>
+    <p class="empty" id="rail-empty">Nothing yet. Every gate decision lands
+      here the moment it is made.</p>
   </aside>
 </main>
 

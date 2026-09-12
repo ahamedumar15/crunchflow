@@ -21,10 +21,14 @@ import cf_ui  # noqa: E402
 
 EXAMPLE = os.path.abspath(os.path.join(h.ROOT, "..", "examples", "expense-tracker"))
 
+# Four state colours and no brand accent: a colour that means nothing on a
+# governance page is a lie about importance. Read them as heat - denied, then
+# waiting on you, then done, then running.
 PALETTE = {
-    "--bg": "#0B1020", "--surface": "#121A2B", "--border": "#25314D",
-    "--primary": "#4F8CFF", "--ok": "#22C55E", "--warn": "#F59E0B",
-    "--danger": "#EF4444", "--text": "#E6ECFF", "--muted": "#94A3B8",
+    "--bg": "#0E0F12", "--surface": "#16181D", "--surface-2": "#1E2128",
+    "--border": "#2B2F38", "--live": "#5BC2EA", "--ok": "#3FB950",
+    "--warn": "#E3A008", "--danger": "#F0533D", "--text": "#E9E7E4",
+    "--muted": "#93918D",
 }
 
 BRIEF = """# Brief: Expense Tracker API

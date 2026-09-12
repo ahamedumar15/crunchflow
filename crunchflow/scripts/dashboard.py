@@ -8,6 +8,10 @@ Reads two files: .crunchflow/state.json (what is true now) and
 shown here is measured - stage durations come from the audit trail's own
 timestamps and token counts from the harness transcript. Nothing on this page
 is a figure a model reported about itself.
+
+The page is a record rather than a dashboard, so it follows cf_ui.py's rules:
+sans for anything a human wrote, mono for anything somebody measured, colour
+only ever for state, and an em-rule - never a zero - where nobody measured.
 """
 import argparse
 import html
@@ -24,74 +28,144 @@ PIPELINE = ["analyst", "architects", "judge", "awaiting_approval",
             "planner", "developer", "qa", "release"]
 
 DASH_CSS = """
-.wrap{max-width:1080px;margin:0 auto;padding:var(--s-6) var(--s-5) var(--s-7)}
-h1{font-size:24px;letter-spacing:-.02em}
-h2{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted);
-   margin:var(--s-7) 0 var(--s-4);font-weight:600}
-.sub{color:var(--muted);margin:6px 0 var(--s-6);font-size:13px}
-.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(168px,1fr));
-       gap:var(--s-3)}
-.cards .card{padding:var(--s-4)}
-.cards .k{font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted)}
-.cards .v{font-size:22px;font-weight:650;margin-top:5px;letter-spacing:-.02em}
-table{width:100%;border-collapse:collapse;font-size:13px}
-th,td{text-align:left;padding:9px 11px;border-bottom:1px solid var(--border)}
-th{color:var(--muted);font-weight:600;font-size:11px;letter-spacing:.06em;
-   text-transform:uppercase}
-td code{background:var(--surface-2);padding:2px 7px;border-radius:var(--r-sm);
-        font-size:12px;font-family:var(--mono)}
-.badge{padding:3px 10px;border-radius:999px;font-size:11px;font-weight:600;
-       border:1px solid var(--border);color:var(--muted)}
-.badge.done{color:var(--ok);border-color:rgba(34,197,94,.4)}
-.badge.in_progress{color:var(--warn);border-color:rgba(245,158,11,.45)}
-.badge.pending{color:var(--muted)}
-.evt-BLOCKED,.evt-QA_LOOP_LIMIT{color:var(--danger);font-weight:700}
-.evt-SPEC_APPROVED{color:var(--ok);font-weight:700}
+.wrap{max-width:1100px;margin:0 auto;padding:var(--s-7) var(--gutter) var(--s-7)}
+
+/* The hero is the idea somebody typed. Everything below is what it became. */
+.masthead{border-bottom:1px solid var(--border);padding-bottom:var(--s-5)}
+.kicker{margin:0 0 var(--s-3);font-size:var(--f-2);color:var(--muted)}
+.masthead h1{max-width:22ch}
+.byline{margin:var(--s-3) 0 0;font-size:var(--f-2);color:var(--muted)}
+
+/* Vitals are a ruled band. A statistic is not an object, so it is not a box. */
+.cards{
+  display:grid;grid-template-columns:repeat(auto-fit,minmax(128px,1fr));
+  gap:var(--s-4) var(--s-5);margin-top:var(--s-5);
+}
+.cards .v{
+  font-family:var(--mono);font-size:var(--f-5);font-weight:500;
+  letter-spacing:-.02em;line-height:1.2;margin-top:3px;
+}
+
+.block{margin-top:var(--s-7)}
+.block > h2{font-size:var(--f-5)}
+.block > .scroller,.block > .spine,.block > .audit{margin-top:var(--s-4)}
+
+/* A governed session has no stages, so it gets a state line, not a pipeline. */
+.session{
+  display:flex;align-items:center;gap:var(--s-3);margin-top:var(--s-4);
+  padding:var(--s-4);border:1px solid var(--border);border-radius:var(--r-md);
+  background:var(--surface);
+}
+.session i{width:8px;height:8px;border-radius:50%;background:var(--muted);flex:none}
+.session[data-live=true] i{background:var(--ok)}
+.session .what{font-weight:600}
+.session .intent{color:var(--muted);font-size:var(--f-2);min-width:0}
+
+.audit{max-height:min(60vh,520px);overflow:auto;overscroll-behavior:contain;
+  border:1px solid var(--border);border-radius:var(--r-md)}
+.badge{
+  display:inline-block;padding:2px 9px;border-radius:var(--r-pill);
+  font-size:var(--f-1);font-weight:600;border:1px solid var(--border);
+  color:var(--muted);white-space:nowrap;
+}
+.badge.done{color:var(--ok);border-color:var(--ok-soft)}
+.badge.in_progress{color:var(--live);border-color:var(--live-soft)}
+.evt-BLOCKED,.evt-QA_LOOP_LIMIT{color:var(--danger);font-weight:600}
+.evt-SPEC_APPROVED{color:var(--ok);font-weight:600}
 .evt-ESCAPE_HATCH,.evt-REQUEST_FILE{color:var(--warn);font-weight:600}
-.audit{max-height:440px;overflow-y:auto;border:1px solid var(--border);
-       border-radius:var(--r-lg)}
-.growth{display:flex;gap:var(--s-6);flex-wrap:wrap;margin-top:var(--s-4)}
-.growth div{display:flex;flex-direction:column;gap:2px}
-.growth .n{font-size:19px;font-weight:650;letter-spacing:-.02em}
-.growth .l{font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted)}
+td.when,td.evt{white-space:nowrap}
+.colophon{
+  margin:var(--s-7) 0 0;padding-top:var(--s-4);border-top:1px solid var(--border);
+  font-size:var(--f-2);color:var(--muted);max-width:var(--measure);
+}
 """
 
 CSS = cf_ui.journey_css() + DASH_CSS
 
 
-TEMPLATE = """<!doctype html><html><head><meta charset="utf-8">
-<title>CrunchFlow Storyboard &mdash; run report</title><style>%s</style></head><body>
-<div class="wrap"><h1>CrunchFlow &mdash; run report</h1>
-<div class="sub">idea: <b>%s</b> &nbsp;·&nbsp; mode: %s &nbsp;·&nbsp; started: %s</div>
-<h2>%s</h2>%s
-<h2>Vitals</h2><div class="cards">%s</div>
-<h2>%s</h2>%s
-<h2>Governed layout (the paths the gate policed for this run)</h2>%s
-<h2>Approved commands (the only strings QA is authorised to execute)</h2>%s
-<h2>Measured stage durations (from the audit trail’s own timestamps)</h2>%s
-<h2>Token usage (summed from the harness transcript, not self-reported)</h2>%s
-<h2>Audit trail (every gate decision, newest first — %d entries)</h2>%s
-<p class="sub" style="margin-top:20px">state: .crunchflow/state.json · trail:
-.crunchflow/audit.jsonl (append-only, never truncated)</p>
-</div></body></html>"""
+TEMPLATE = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CrunchFlow run report</title>
+<style>%s</style>
+</head>
+<body>
+<div class="wrap">
+<header class="masthead">
+<p class="kicker">CrunchFlow run report</p>
+<h1>%s</h1>
+%s
+<div class="cards">%s</div>
+</header>
+%s
+<p class="colophon">Everything above was read from
+<code>.crunchflow/state.json</code> and <code>.crunchflow/audit.jsonl</code>,
+which is append-only and never truncated.</p>
+</div>
+</body>
+</html>"""
 
 
 def esc(v):
     return html.escape(str(v if v is not None else ""))
 
 
+UNMEASURED = ('<span class="unmeasured" title="not measured - nothing '
+              'recorded this">--</span>')
+
+
+def value(v):
+    """A fact, or an em-rule that says nobody measured it. Never a zero."""
+    return UNMEASURED if v is None or v == "" else esc(v)
+
+
+def pair(label, v):
+    """One labelled fact: sans label above, mono value below."""
+    return ('<div><div class="k">%s</div><div class="v">%s</div></div>'
+            % (esc(label), value(v)))
+
+
+def byline(state):
+    """What kind of run this was, and when it started."""
+    started = state.get("started")
+    when = (' started <span class="mono">%s</span>' % esc(started)
+            if started else "")
+    return ('<p class="byline">%s run%s</p>'
+            % (esc(state.get("mode") or "full"),
+               ("," + when) if when else ""))
+
+
+def block(title, note, body):
+    """A section of the record: a ruled heading, a line of why, the evidence."""
+    return ('<section class="block"><h2>%s</h2>%s%s</section>'
+            % (esc(title),
+               '<p class="note">%s</p>' % esc(note) if note else "", body))
+
+
+def scroller(table_html):
+    """A wide table scrolls in its own rail, never against the page."""
+    return '<div class="scroller">%s</div>' % table_html
+
+
+def table(head, rows, empty="nothing recorded yet"):
+    """A table with a real thead, so its header stays put while rows move."""
+    if not rows:
+        return ("<table><tbody><tr><td>%s</td></tr></tbody></table>"
+                % esc(empty))
+    header = ("<thead><tr>%s</tr></thead>"
+              % "".join("<th>%s</th>" % h for h in head)) if head else ""
+    return "<table>%s<tbody>%s</tbody></table>" % (header, "".join(rows))
+
+
 def _slot_html(slot):
     """One fact, or a dash that says nobody measured it."""
-    if slot["v"] is None or slot["v"] == "":
-        value = ('<span class="unmeasured" title="not measured - nothing '
-                 'recorded this">--</span>')
-    else:
-        value = esc(slot["v"])
     return ('<div class="slot"><div class="k">%s</div>'
             '<div class="v%s"%s>%s</div></div>'
             % (esc(slot["k"]), " mono" if slot.get("mono") else "",
                ' title="%s"' % esc(slot["hint"]) if slot.get("hint") else "",
-               value))
+               value(slot["v"])))
 
 
 def _moment_html(moment):
@@ -161,7 +235,7 @@ def journey(cwd=None):
                 out.append(_moment_html(moment))
     growth = "".join(
         '<div><span class="n">%s</span><span class="l">%s</span></div>'
-        % ("--" if board["growth"][key] is None else board["growth"][key], name)
+        % (value(board["growth"][key]), esc(name))
         for key, name in (("requirements", "Requirements"),
                           ("criteria", "Criteria"), ("tasks_done", "Tasks"),
                           ("files", "Files"), ("tests", "Tests"),
@@ -173,17 +247,16 @@ def journey(cwd=None):
 def tasks_table(state):
     rows = []
     for t in state.get("tasks", []):
-        files = "".join("<code>%s</code> " % esc(f) for f in t.get("allowed_files", []))
+        files = "".join("<code>%s</code> " % esc(f)
+                        for f in t.get("allowed_files", []))
+        status = t.get("status", "pending")
         rows.append(
-            "<tr><td>%s</td><td>%s</td><td><span class='badge %s'>%s</span></td><td>%s</td></tr>"
-            % (esc(t.get("id")), esc(t.get("title")), esc(t.get("status", "pending")),
-               esc(t.get("status", "pending")), files)
-        )
-    if not rows:
-        rows = ["<tr><td colspan='4'>no tasks yet</td></tr>"]
-    return ("<table><tr><th>Task</th><th>Title</th><th>Status</th>"
-            "<th>Allowed files (traceability: task → code → test)</th></tr>%s</table>"
-            % "".join(rows))
+            "<tr><td><code>%s</code></td><td>%s</td>"
+            "<td><span class='badge %s'>%s</span></td><td>%s</td></tr>"
+            % (esc(t.get("id")), esc(t.get("title")), esc(status),
+               esc(status.replace("_", " ")), files))
+    return scroller(table(["Task", "Title", "Status", "Allowed files"], rows,
+                          "no tasks yet"))
 
 
 def timings_table(entries):
@@ -192,22 +265,21 @@ def timings_table(entries):
     total = 0
     for stage, seconds, visits in common.stage_timings(entries):
         total += seconds
-        rows.append("<tr><td>%s</td><td>%ss</td><td>%s</td></tr>"
+        rows.append("<tr><td>%s</td><td><code>%ss</code></td><td>%s</td></tr>"
                     % (esc(stage), esc(seconds), esc(visits)))
-    if not rows:
-        return "<table><tr><td>no stage transitions recorded yet</td></tr></table>"
-    rows.append("<tr><th>total</th><th>%ss</th><th></th></tr>" % esc(total))
-    return ("<table><tr><th>Stage</th><th>Measured time</th><th>Visits</th></tr>%s"
-            "</table>" % "".join(rows))
+    if rows:
+        rows.append("<tr><th>total</th><th><code>%ss</code></th><th></th></tr>"
+                    % esc(total))
+    return scroller(table(["Stage", "Measured time", "Visits"], rows,
+                          "no stage transitions recorded yet"))
 
 
 def usage_table(state):
     """Real token counts, summed from the harness transcript by cf_state.py."""
     usage = state.get("usage") or {}
     if not usage:
-        return ("<table><tr><td>no usage recorded yet - run "
-                "<code>cf_state.py usage</code> (the Stop hook does this "
-                "automatically)</td></tr></table>")
+        return scroller(table([], [], "nothing summed yet — the Stop hook runs "
+                                     "cf_state.py usage after each turn"))
     rows, billed = [], 0
     for model, u in sorted(usage.items()):
         billed += u.get("input", 0) + u.get("output", 0)
@@ -216,30 +288,29 @@ def usage_table(state):
                     % (esc(model), esc(u.get("messages")), esc(u.get("input")),
                        esc(u.get("output")), esc(u.get("cache_read")),
                        esc(u.get("cache_write"))))
-    rows.append("<tr><th>billed in+out</th><th colspan='5'>%s tokens</th></tr>" % esc(billed))
-    return ("<table><tr><th>Model</th><th>Msgs</th><th>Input</th><th>Output</th>"
-            "<th>Cache read</th><th>Cache write</th></tr>%s</table>" % "".join(rows))
+    rows.append("<tr><th>billed in+out</th><th colspan='5'>%s tokens</th></tr>"
+                % esc("{:,}".format(billed)))
+    return scroller(table(["Model", "Msgs", "Input", "Output", "Cache read",
+                           "Cache write"], rows))
 
 
 def session_panel(session):
     """A governed session has no stages - showing pipeline lights would lie."""
     live = bool(session.get("active"))
-    cell = "<div class='light %s'>%s</div>" % (
-        "current" if live else "done",
-        "▶ governed session — live" if live
-        else "✓ governed session — closed")
-    return ("<div class='lights'>%s</div><p class='sub' style='margin-top:12px'>"
-            "intent: <b>%s</b></p>" % (cell, esc(session.get("intent", ""))))
+    return ("<div class='session' data-live='%s'><i></i>"
+            "<span class='what'>%s</span>"
+            "<span class='intent'>%s</span></div>"
+            % (str(live).lower(),
+               "Live" if live else "Closed",
+               esc(session.get("intent", ""))))
 
 
 def scope_table(session):
     scope = session.get("scope") or []
-    if not scope:
-        return ("<table><tr><td>no scope restriction — audit only, nothing was "
-                "denied for being out of scope</td></tr></table>")
-    rows = "".join("<tr><td><code>%s</code></td></tr>" % esc(path) for path in scope)
-    return ("<table><tr><th>Writable paths (everything else in code or tests was "
-            "denied)</th></tr>%s</table>" % rows)
+    rows = ["<tr><td><code>%s</code></td></tr>" % esc(path) for path in scope]
+    return scroller(table(["Writable path"], rows,
+                          "no scope restriction — audit only, so nothing was "
+                          "denied for being out of scope"))
 
 
 def layout_table(state):
@@ -251,37 +322,37 @@ def layout_table(state):
         ("QA tests", config.get("qa_test_root") or ""),
         ("Docs", config.get("docs_root") or ""),
     ]
-    return "<table>%s</table>" % "".join(
-        "<tr><th>%s</th><td><code>%s</code></td></tr>" % (esc(k), esc(v))
-        for k, v in rows)
+    return scroller(table([], [
+        "<tr><th>%s</th><td>%s</td></tr>"
+        % (esc(k), ("<code>%s</code>" % esc(v)) if v else UNMEASURED)
+        for k, v in rows]))
 
 
 def commands_table(state):
     """What approving the spec authorised to be executed."""
     commands = state.get("approved_commands") or {}
     if not state.get("spec_approved"):
-        return "<table><tr><td>nothing authorised yet - the spec is not approved</td></tr></table>"
+        return scroller(table([], [], "nothing authorised yet — the spec is "
+                                      "not approved"))
     rows = []
     for kind in ("boot", "test"):
-        value = commands.get(kind)
+        v = commands.get(kind)
         rows.append("<tr><th>%s</th><td>%s</td></tr>"
-                    % (esc(kind), ("<code>%s</code>" % esc(value)) if value
-                       else "(none named in the spec)"))
-    return "<table>%s</table>" % "".join(rows)
+                    % (esc(kind), ("<code>%s</code>" % esc(v)) if v
+                       else "<span class='muted'>none named in the spec</span>"))
+    return scroller(table([], rows))
 
 
 def audit_table(entries):
-    rows = []
-    for e in reversed(entries):
-        rows.append(
-            "<tr><td>%s</td><td>%s</td><td class='evt-%s'>%s</td><td>%s</td></tr>"
-            % (esc(e.get("ts")), esc(e.get("actor")), esc(e.get("event")),
-               esc(e.get("event")), esc(e.get("detail")))
-        )
-    if not rows:
-        rows = ["<tr><td colspan='4'>empty</td></tr>"]
-    return ("<div class='audit'><table><tr><th>When</th><th>Actor</th><th>Event</th>"
-            "<th>Detail</th></tr>%s</table></div>" % "".join(rows))
+    rows = [
+        "<tr><td class='when'><code>%s</code></td><td>%s</td>"
+        "<td class='evt evt-%s'>%s</td><td>%s</td></tr>"
+        % (esc(e.get("ts")), esc(e.get("actor")), esc(e.get("event")),
+           esc(e.get("event")), esc(e.get("detail")))
+        for e in reversed(entries)]
+    return ('<div class="audit">%s</div>'
+            % table(["When", "Actor", "Event", "Detail"], rows,
+                    "nothing has happened yet"))
 
 
 def render(state, entries):
@@ -299,26 +370,44 @@ def render(state, entries):
             ("Writes allowed", allowed),
             ("Writes denied", blocked),
             ("Scope entries", len(session.get("scope") or []) or "unrestricted"),
-            ("Scope grants", "%s" % session.get("file_requests", 0)),
-            ("Billed tokens", "{:,}".format(billed) if billed else "—"),
+            ("Scope grants", session.get("file_requests", 0)),
+            ("Billed tokens", "{:,}".format(billed) if billed else None),
         ]
-        first = ("Governed session", session_panel(session))
-        second = ("Session scope", scope_table(session))
+        blocks = [
+            block("Governed session", "No stages and no spec gate: the "
+                                      "session's own scope is the boundary.",
+                  session_panel(session)),
+            block("Session scope",
+                  "Everything else in code or tests was denied.",
+                  scope_table(session)),
+        ]
     else:
         cards = pipeline_cards(state, blocked, billed, done_tasks)
-        first = ("The build journey", journey())
-        second = ("Tasks &amp; traceability", tasks_table(state))
-    cards_html = "".join(
-        "<div class='card'><div class='k'>%s</div><div class='v'>%s</div></div>"
-        % (esc(k), esc(v)) for k, v in cards
-    )
-    return TEMPLATE % (CSS, esc(state.get("idea", "?")), esc(state.get("mode", "full")),
-                       esc(state.get("started", "?")),
-                       esc(first[0]), first[1], cards_html,
-                       second[0], second[1],
-                       layout_table(state), commands_table(state),
-                       timings_table(entries), usage_table(state),
-                       len(entries), audit_table(entries))
+        blocks = [
+            block("The build journey", None, journey()),
+            block("Tasks", "Which files each task was allowed to touch — the "
+                           "chain from task to code to test.",
+                  tasks_table(state)),
+        ]
+    blocks += [
+        block("Governed layout", "The paths the gate policed for this run.",
+              layout_table(state)),
+        block("Approved commands",
+              "The only strings QA is authorised to execute.",
+              commands_table(state)),
+        block("Stage durations",
+              "Measured from the audit trail's own timestamps.",
+              timings_table(entries)),
+        block("Token usage",
+              "Summed from the harness transcript, not self-reported.",
+              usage_table(state)),
+        block("Audit trail",
+              "Every gate decision, newest first. %d entries." % len(entries),
+              audit_table(entries)),
+    ]
+    return TEMPLATE % (CSS, value(state.get("idea")), byline(state),
+                       "".join(pair(k, v) for k, v in cards),
+                       "".join(blocks))
 
 
 def spec_score_card(score):
@@ -339,15 +428,16 @@ def spec_score_card(score):
 
 def pipeline_cards(state, blocked, billed, done_tasks):
     spec_hash = state.get("spec_sha256")
+    score = state.get("spec_score")
     return [
         ("Stage", state.get("stage", "idle")),
-        ("Spec score", spec_score_card(state.get("spec_score"))),
-        ("Spec approved", "✅ yes" if state.get("spec_approved") else "⏸ not yet"),
+        ("Spec score", None if score is None else spec_score_card(score)),
+        ("Spec approved", "yes" if state.get("spec_approved") else "not yet"),
         ("Tasks done", "%d/%d" % (done_tasks, len(state.get("tasks", [])))),
         ("QA heal loops", "%s/3" % state.get("qa_loops", 0)),
         ("Hook blocks", blocked),
-        ("Spec hash", (spec_hash[:10] + "…") if spec_hash else "—"),
-        ("Billed tokens", "{:,}".format(billed) if billed else "—"),
+        ("Spec hash", (spec_hash[:10] + "…") if spec_hash else None),
+        ("Billed tokens", "{:,}".format(billed) if billed else None),
     ]
 
 
