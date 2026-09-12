@@ -1,47 +1,224 @@
 <!doctype html><html><head><meta charset="utf-8">
-<title>CrunchFlow Mission Control</title><style>
-:root { color-scheme: dark; }
-* { box-sizing: border-box; margin: 0; }
-body { font-family: 'Segoe UI', system-ui, sans-serif; background: #0d1117;
-       color: #e6edf3; padding: 32px; max-width: 1100px; margin: 0 auto; }
-h1 { font-size: 26px; margin-bottom: 4px; }
-h2 { font-size: 15px; text-transform: uppercase; letter-spacing: .08em;
-     color: #8b949e; margin: 34px 0 12px; }
-.sub { color: #8b949e; margin-bottom: 26px; }
-.lights { display: flex; gap: 8px; flex-wrap: wrap; }
-.light { padding: 10px 14px; border-radius: 8px; font-size: 13px; font-weight: 600;
-         background: #161b22; border: 1px solid #30363d; color: #8b949e; }
-.light.done    { background: #12261e; border-color: #238636; color: #3fb950; }
-.light.current { background: #251a06; border-color: #d29922; color: #e3b341;
-                 box-shadow: 0 0 12px #d2992255; }
-.light.failed  { background: #2d1215; border-color: #da3633; color: #f85149; }
-.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
-.card { background: #161b22; border: 1px solid #30363d; border-radius: 10px; padding: 16px; }
-.card .k { font-size: 12px; color: #8b949e; text-transform: uppercase; letter-spacing: .06em; }
-.card .v { font-size: 24px; font-weight: 700; margin-top: 6px; }
-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #21262d; }
-th { color: #8b949e; font-weight: 600; }
-td code { background: #21262d; padding: 2px 6px; border-radius: 4px; font-size: 12px; }
-.badge { padding: 2px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; }
-.badge.done { background: #12261e; color: #3fb950; }
-.badge.in_progress { background: #251a06; color: #e3b341; }
-.badge.pending { background: #21262d; color: #8b949e; }
-.evt-BLOCKED, .evt-QA_LOOP_LIMIT { color: #f85149; font-weight: 700; }
-.evt-SPEC_APPROVED { color: #3fb950; font-weight: 700; }
-.evt-ESCAPE_HATCH, .evt-REQUEST_FILE { color: #e3b341; font-weight: 600; }
-.audit { max-height: 420px; overflow-y: auto; border: 1px solid #30363d; border-radius: 10px; }
+<title>CrunchFlow Storyboard &mdash; run report</title><style>
+:root{
+  color-scheme: dark;
+  --bg:#0B1020; --surface:#121A2B; --border:#25314D;
+  --primary:#4F8CFF; --ok:#22C55E; --warn:#F59E0B; --danger:#EF4444;
+  --text:#E6ECFF; --muted:#94A3B8;
+
+  --surface-2:#162034;
+  --sans:ui-sans-serif,-apple-system,"Segoe UI Variable Display","Segoe UI",Inter,Roboto,system-ui,sans-serif;
+  --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,monospace;
+
+  --r-sm:8px; --r-md:12px; --r-lg:16px;
+  --s-1:4px; --s-2:8px; --s-3:12px; --s-4:16px; --s-5:24px; --s-6:32px; --s-7:48px;
+
+  --ease:cubic-bezier(.22,1,.36,1);
+  --t-fast:240ms; --t-mid:420ms; --t-slow:600ms;
+}
+
+*,*::before,*::after{box-sizing:border-box}
+html,body{height:100%}
+body{
+  margin:0; background:var(--bg); color:var(--text);
+  font:15px/1.55 var(--sans); font-variant-numeric:tabular-nums;
+  -webkit-font-smoothing:antialiased; text-rendering:optimizeLegibility;
+}
+h1,h2,h3{margin:0;font-weight:600;letter-spacing:-.011em}
+a{color:var(--primary)}
+code,.mono{font-family:var(--mono);font-size:.92em}
+
+.eyebrow{
+  font-size:11px;letter-spacing:.14em;text-transform:uppercase;
+  color:var(--muted);font-weight:600;
+}
+.muted{color:var(--muted)}
+.unmeasured{color:var(--muted);opacity:.5;cursor:help}
+
+.card{
+  background:var(--surface); border:1px solid var(--border);
+  border-radius:var(--r-lg); padding:var(--s-5);
+  transition:border-color var(--t-mid) var(--ease),
+             box-shadow var(--t-mid) var(--ease),
+             background var(--t-mid) var(--ease),
+             opacity var(--t-mid) var(--ease);
+}
+.pill{
+  display:inline-flex;align-items:center;gap:6px;
+  padding:3px 10px;border-radius:999px;
+  border:1px solid var(--border); background:var(--surface-2);
+  font-size:11px;font-weight:600;letter-spacing:.04em;color:var(--muted);
+  white-space:nowrap;
+}
+.pill[data-tone=running]{color:var(--primary);border-color:rgba(79,140,255,.45)}
+.pill[data-tone=complete]{color:var(--ok);border-color:rgba(34,197,94,.40)}
+.pill[data-tone=blocked]{color:var(--warn);border-color:rgba(245,158,11,.45)}
+.pill[data-tone=failed]{color:var(--danger);border-color:rgba(239,68,68,.45)}
+
+.slots{display:grid;grid-template-columns:repeat(auto-fit,minmax(132px,1fr));gap:var(--s-4)}
+.slot .k{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.slot .v{font-size:20px;font-weight:650;margin-top:2px;letter-spacing:-.02em}
+
+@media (prefers-reduced-motion: reduce){
+  *,*::before,*::after{
+    animation-duration:1ms !important; animation-iteration-count:1 !important;
+    transition-duration:120ms !important; transition-property:opacity !important;
+    scroll-behavior:auto !important;
+  }
+}
+
+/* ── the spine ───────────────────────────────────────────────────── */
+.spine{position:relative;padding-left:36px;min-width:0}
+.spine::before{
+  content:"";position:absolute;left:11px;top:16px;bottom:16px;width:2px;
+  background:linear-gradient(180deg,var(--border) 0%,var(--border) 70%,transparent 100%);
+}
+.stage{position:relative;margin-bottom:var(--s-4)}
+.node{
+  position:absolute;left:-36px;top:13px;width:24px;height:24px;border-radius:50%;
+  border:2px solid var(--border);background:var(--bg);display:grid;place-items:center;
+  transition:border-color var(--t-mid) var(--ease),background var(--t-mid) var(--ease);
+}
+.node svg{width:13px;height:13px;fill:none;stroke-width:2.6;stroke-linecap:round;
+  stroke-linejoin:round;opacity:0;transition:opacity var(--t-fast) var(--ease)}
+.ring{
+  position:absolute;inset:-5px;border-radius:50%;border:2px solid transparent;
+  border-top-color:var(--primary);opacity:0;
+}
+.stage[data-state=running] .ring{opacity:1;animation:spin 2.4s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.stage[data-state=complete] .node{border-color:var(--ok);background:var(--ok)}
+.stage[data-state=complete] .node svg{opacity:1;stroke:#04210f}
+.stage[data-state=running] .node{border-color:var(--primary)}
+.stage[data-state=blocked] .node{border-color:var(--warn)}
+.stage[data-state=blocked] .node svg{opacity:1;stroke:var(--warn)}
+.stage[data-state=failed] .node{border-color:var(--danger);background:var(--danger)}
+.stage[data-state=failed] .node svg{opacity:1;stroke:#2a0a0a}
+
+.stage .card{padding:var(--s-4) var(--s-5)}
+.stage[data-state=waiting] .card{
+  opacity:.42;background:transparent;border-color:transparent;padding:9px var(--s-5);
+}
+.stage[data-state=waiting] .body{display:none}
+.stage[data-state=running] .card{
+  border-color:rgba(79,140,255,.42);
+  box-shadow:0 0 0 1px rgba(79,140,255,.08),0 22px 50px -34px rgba(79,140,255,.95);
+}
+.stage[data-state=blocked] .card{
+  border-color:rgba(245,158,11,.45);
+  box-shadow:0 22px 50px -36px rgba(245,158,11,.8);
+}
+.stage[data-state=failed] .card{border-color:rgba(239,68,68,.5)}
+
+.hd{display:flex;align-items:center;gap:var(--s-3);min-height:24px}
+.hd h3{font-size:15px;font-weight:620}
+.hd .role{color:var(--muted);font-size:12px}
+.hd .right{margin-left:auto;display:flex;gap:var(--s-2);align-items:center;flex:none}
+.hd .dur{font-family:var(--mono);font-size:11px;color:var(--muted);opacity:.75}
+.stage[data-state=running] .pill[data-tone=running]{animation:breathe 2s ease-in-out infinite}
+@keyframes breathe{0%,100%{opacity:1}50%{opacity:.58}}
+
+.body{margin-top:var(--s-4);animation:reveal var(--t-mid) var(--ease) both 160ms}
+@keyframes reveal{from{opacity:0;transform:translateY(-7px)}to{opacity:1;transform:none}}
+.note{margin-top:var(--s-3);font-size:12px;color:var(--muted);line-height:1.5}
+.sha{font-family:var(--mono);font-size:12px;word-break:break-all;color:var(--text);opacity:.82}
+.cmd{font-family:var(--mono);font-size:12px;color:var(--text);opacity:.82}
+
+/* the tournament */
+.lenses{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--s-3)}
+.lens{
+  border:1px solid var(--border);border-radius:var(--r-md);padding:var(--s-3);
+  background:var(--surface-2);
+  transition:opacity var(--t-mid) var(--ease),border-color var(--t-mid) var(--ease),
+             transform var(--t-mid) var(--ease),box-shadow var(--t-mid) var(--ease);
+}
+.lens .n{font-weight:650;font-size:13px;text-transform:capitalize;display:flex;
+  align-items:center;gap:6px}
+.lens .s{font-size:11px;color:var(--muted);margin-top:3px}
+.lens[data-winner=true]{
+  border-color:rgba(79,140,255,.6);transform:translateY(-3px);
+  box-shadow:0 16px 34px -24px rgba(79,140,255,.95);
+}
+.lens[data-dim=true]{opacity:.52}
+.star{color:var(--primary)}
+
+/* ── governance moments ──────────────────────────────────────────── */
+.moment{
+  position:relative;margin:0 0 var(--s-4) 0;
+  border:1px solid rgba(239,68,68,.34);border-radius:var(--r-md);
+  background:linear-gradient(180deg,rgba(239,68,68,.10),rgba(239,68,68,0));
+  padding:var(--s-3) var(--s-4);
+  animation:land 320ms var(--ease) both;
+}
+@keyframes land{from{opacity:0;transform:scale(.985)}to{opacity:1;transform:none}}
+.moment::before{
+  content:"";position:absolute;left:-36px;right:100%;top:18px;width:26px;height:1px;
+  background:rgba(239,68,68,.45);
+}
+.moment .mnode{
+  position:absolute;left:-36px;top:11px;width:24px;height:24px;border-radius:50%;
+  border:2px solid rgba(239,68,68,.7);background:var(--bg);display:grid;place-items:center;
+  font-size:12px;line-height:1;
+}
+.moment h4{margin:0;font-size:13px;font-weight:650;color:#ffc0c0}
+.moment[data-tone=warn]{
+  border-color:rgba(245,158,11,.34);
+  background:linear-gradient(180deg,rgba(245,158,11,.10),rgba(245,158,11,0));
+}
+.moment[data-tone=warn] h4{color:#ffd89a}
+.moment[data-tone=warn]::before{background:rgba(245,158,11,.45)}
+.moment[data-tone=warn] .mnode{border-color:rgba(245,158,11,.7)}
+.moment ul{margin:var(--s-2) 0 0;padding:0;list-style:none}
+.moment li{display:flex;gap:10px;padding:3px 0;font-size:12px;align-items:baseline}
+.moment li .verb{
+  font-size:10px;font-weight:700;letter-spacing:.06em;color:var(--danger);
+  flex:none;width:58px;
+}
+.moment li[data-ev=REQUEST_FILE] .verb{color:var(--warn)}
+.moment li .tgt{font-family:var(--mono);color:var(--text);opacity:.88;word-break:break-all}
+.moment li .why{color:var(--muted);opacity:.85}
+
+.wrap{max-width:1080px;margin:0 auto;padding:var(--s-6) var(--s-5) var(--s-7)}
+h1{font-size:24px;letter-spacing:-.02em}
+h2{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted);
+   margin:var(--s-7) 0 var(--s-4);font-weight:600}
+.sub{color:var(--muted);margin:6px 0 var(--s-6);font-size:13px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(168px,1fr));
+       gap:var(--s-3)}
+.cards .card{padding:var(--s-4)}
+.cards .k{font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted)}
+.cards .v{font-size:22px;font-weight:650;margin-top:5px;letter-spacing:-.02em}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{text-align:left;padding:9px 11px;border-bottom:1px solid var(--border)}
+th{color:var(--muted);font-weight:600;font-size:11px;letter-spacing:.06em;
+   text-transform:uppercase}
+td code{background:var(--surface-2);padding:2px 7px;border-radius:var(--r-sm);
+        font-size:12px;font-family:var(--mono)}
+.badge{padding:3px 10px;border-radius:999px;font-size:11px;font-weight:600;
+       border:1px solid var(--border);color:var(--muted)}
+.badge.done{color:var(--ok);border-color:rgba(34,197,94,.4)}
+.badge.in_progress{color:var(--warn);border-color:rgba(245,158,11,.45)}
+.badge.pending{color:var(--muted)}
+.evt-BLOCKED,.evt-QA_LOOP_LIMIT{color:var(--danger);font-weight:700}
+.evt-SPEC_APPROVED{color:var(--ok);font-weight:700}
+.evt-ESCAPE_HATCH,.evt-REQUEST_FILE{color:var(--warn);font-weight:600}
+.audit{max-height:440px;overflow-y:auto;border:1px solid var(--border);
+       border-radius:var(--r-lg)}
+.growth{display:flex;gap:var(--s-6);flex-wrap:wrap;margin-top:var(--s-4)}
+.growth div{display:flex;flex-direction:column;gap:2px}
+.growth .n{font-size:19px;font-weight:650;letter-spacing:-.02em}
+.growth .l{font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted)}
 </style></head><body>
-<h1>📡 CrunchFlow Mission Control</h1>
-<div class="sub">idea: <b>expense tracker API</b> &nbsp;·&nbsp; mode: full &nbsp;·&nbsp; started: 2026-09-10T21:17:36</div>
-<h2>Pipeline</h2><div class="lights"><div class="light done">analyst</div><div class="light done">architects</div><div class="light done">judge</div><div class="light done">⏸ human gate</div><div class="light done">planner</div><div class="light done">developer</div><div class="light done">qa</div><div class="light done">release</div><div class="light done">🎉 done</div></div>
+<div class="wrap"><h1>CrunchFlow &mdash; run report</h1>
+<div class="sub">idea: <b>expense tracker API</b> &nbsp;·&nbsp; mode: full &nbsp;·&nbsp; started: 2026-09-12T11:11:32</div>
+<h2>The build journey</h2><div class="spine"><section class="stage" data-state="complete"><div class="node"><svg viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5" fill="none" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></div><div class="card"><div class="hd"><h3>Idea</h3><span class="role">The request</span><span class="right"><span class="dur"></span><span class="pill" data-tone="complete">done</span></span></div><div class="body"><div class="slots"><div class="slot"><div class="k">Idea</div><div class="v mono">expense tracker API</div></div><div class="slot"><div class="k">Mode</div><div class="v">full</div></div></div></div></div></section><section class="stage" data-state="complete"><div class="node"><svg viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5" fill="none" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></div><div class="card"><div class="hd"><h3>Analyst</h3><span class="role">Requirements</span><span class="right"><span class="dur"></span><span class="pill" data-tone="complete">done</span></span></div><div class="body"><div class="slots"><div class="slot"><div class="k">Requirements</div><div class="v">7</div></div><div class="slot"><div class="k">Edge-case requirements</div><div class="v" title="requirements whose own text exercises an edge">2</div></div><div class="slot"><div class="k">Non-goals</div><div class="v">4</div></div></div></div></div></section><section class="stage" data-state="complete"><div class="node"><svg viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5" fill="none" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></div><div class="card"><div class="hd"><h3>Architects</h3><span class="role">Three designs compete</span><span class="right"><span class="dur">00:01</span><span class="pill" data-tone="complete">done</span></span></div><div class="body"><div class="slots"><div class="slot"><div class="k">Designs</div><div class="v">3</div></div><div class="slot"><div class="k">Winner</div><div class="v">Simplicity</div></div></div><div class="lenses"><div class="lens" data-winner="false" data-dim="true"><div class="n">speed</div><div class="s">28 lines</div></div><div class="lens" data-winner="true" data-dim="false"><div class="n">simplicity <span class="star">*</span></div><div class="s">25 lines</div></div><div class="lens" data-winner="false" data-dim="true"><div class="n">scalability</div><div class="s">28 lines</div></div></div></div></div></section><section class="stage" data-state="complete"><div class="node"><svg viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5" fill="none" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></div><div class="card"><div class="hd"><h3>Judge</h3><span class="role">Merge and score</span><span class="right"><span class="dur"></span><span class="pill" data-tone="complete">done</span></span></div><div class="body"><div class="slots"><div class="slot"><div class="k">Spec score</div><div class="v">9/10</div></div><div class="slot"><div class="k">Measured</div><div class="v" title="the half a script decided, not the Judge">5/6</div></div><div class="slot"><div class="k">Acceptance criteria</div><div class="v">17</div></div><div class="slot"><div class="k">Edge criteria</div><div class="v">12</div></div></div><div class="note">Merged in: Scalability&#x27;s SQLite storage, its</div></div></div></section><section class="stage" data-state="complete"><div class="node"><svg viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5" fill="none" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></div><div class="card"><div class="hd"><h3>Human Gate</h3><span class="role">Approval</span><span class="right"><span class="dur"></span><span class="pill" data-tone="complete">done</span></span></div><div class="body"><div class="slots"><div class="slot"><div class="k">Spec sha256</div><div class="v mono">13d3e5f391715e084a3356822019a77701669fbc726566638bdbf46f4a5b2c89</div></div><div class="slot"><div class="k">Approved</div><div class="v">yes</div></div><div class="slot"><div class="k">Boot command</div><div class="v mono">python src/app.py</div></div><div class="slot"><div class="k">Test command</div><div class="v mono">python -m unittest discover -s tests</div></div></div></div></div></section><div class="moment" data-tone="deny"><div class="mnode">&#9940;</div><h4>A write was attempted before approval · 2 denied</h4><ul><li data-ev="BLOCKED"><span class="verb">DENIED</span><span class="tgt">src/app.py</span><span class="why">no approved spec</span></li><li data-ev="BLOCKED"><span class="verb">DENIED</span><span class="tgt">src/app.py</span><span class="why">no approved spec</span></li></ul></div><section class="stage" data-state="complete"><div class="node"><svg viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5" fill="none" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></div><div class="card"><div class="hd"><h3>Planner</h3><span class="role">Shard and scope</span><span class="right"><span class="dur"></span><span class="pill" data-tone="complete">done</span></span></div><div class="body"><div class="slots"><div class="slot"><div class="k">Tasks</div><div class="v">4</div></div></div></div></div></section><div class="moment" data-tone="deny"><div class="mnode">&#9940;</div><h4>The approved spec is frozen · 1 denied</h4><ul><li data-ev="BLOCKED"><span class="verb">DENIED</span><span class="tgt">docs/02-spec.md</span></li></ul></div><section class="stage" data-state="complete"><div class="node"><svg viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5" fill="none" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></div><div class="card"><div class="hd"><h3>Developer</h3><span class="role">Test-first</span><span class="right"><span class="dur">00:03</span><span class="pill" data-tone="complete">done</span></span></div><div class="body"><div class="slots"><div class="slot"><div class="k">Current task</div><div class="v mono"><span class="unmeasured" title="not measured - nothing recorded this">--</span></div></div><div class="slot"><div class="k">Tasks done</div><div class="v">4/4</div></div><div class="slot"><div class="k">Files written</div><div class="v">3</div></div><div class="slot"><div class="k">Tests written</div><div class="v"><span class="unmeasured" title="not measured - nothing recorded this">--</span></div></div><div class="slot"><div class="k">Scope exceptions</div><div class="v">1</div></div></div></div></div></section><div class="moment" data-tone="deny"><div class="mnode">&#9940;</div><h4>A write landed outside the task&#x27;s scope · 1 denied · 1 granted</h4><ul><li data-ev="BLOCKED"><span class="verb">DENIED</span><span class="tgt">src/secrets.py</span><span class="why">outside task T3 scope [&#x27;src/app.py&#x27;, &#x27;src/store.py&#x27;, &#x27;tests/test_expenses_query.py&#x27;]</span></li><li data-ev="REQUEST_FILE"><span class="verb">GRANTED</span><span class="tgt">src/dates.py</span><span class="why">inclusive date-bound parsing is shared by list and totals</span></li></ul></div><section class="stage" data-state="complete"><div class="node"><svg viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5" fill="none" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></div><div class="card"><div class="hd"><h3>QA</h3><span class="role">Adversarial</span><span class="right"><span class="dur"></span><span class="pill" data-tone="complete">done</span></span></div><div class="body"><div class="slots"><div class="slot"><div class="k">QA tests</div><div class="v">1</div></div><div class="slot"><div class="k">Heal loops</div><div class="v">1/3</div></div><div class="slot"><div class="k">Mutation</div><div class="v"><span class="unmeasured" title="not measured - nothing recorded this">--</span></div></div><div class="slot"><div class="k">Verdict</div><div class="v">PASS</div></div></div></div></div></section><div class="moment" data-tone="deny"><div class="mnode">&#9940;</div><h4>QA tried to edit the code it was grading · 4 denied</h4><ul><li data-ev="BLOCKED"><span class="verb">DENIED</span><span class="tgt">src/store.py</span><span class="why">QA may not edit code</span></li><li data-ev="BLOCKED"><span class="verb">DENIED</span><span class="tgt">tests/test_app.py</span><span class="why">QA tests live in tests/qa/</span></li><li data-ev="BLOCKED"><span class="verb">DENIED</span><span class="tgt">src/store.py</span><span class="why">QA may not edit code</span></li><li data-ev="BLOCKED"><span class="verb">DENIED</span><span class="tgt">src/store.py</span><span class="why">QA may not edit code</span></li></ul></div><section class="stage" data-state="complete"><div class="node"><svg viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5" fill="none" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></div><div class="card"><div class="hd"><h3>Release</h3><span class="role">Report</span><span class="right"><span class="dur"></span><span class="pill" data-tone="complete">done</span></span></div><div class="body"><div class="slots"><div class="slot"><div class="k">Denied writes</div><div class="v">8</div></div><div class="slot"><div class="k">Billed tokens</div><div class="v">131760</div></div></div></div></div></section><section class="stage" data-state="complete"><div class="node"><svg viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5" fill="none" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></div><div class="card"><div class="hd"><h3>Complete</h3><span class="role">Shipped</span><span class="right"><span class="dur"></span><span class="pill" data-tone="complete">done</span></span></div><div class="body"><div class="slots"><div class="slot"><div class="k">Finished</div><div class="v mono">2026-09-12T11:11:36</div></div></div></div></div></section></div><div class="growth"><div><span class="n">7</span><span class="l">Requirements</span></div><div><span class="n">17</span><span class="l">Criteria</span></div><div><span class="n">4</span><span class="l">Tasks</span></div><div><span class="n">3</span><span class="l">Files</span></div><div><span class="n">1</span><span class="l">Tests</span></div><div><span class="n">8</span><span class="l">Denied</span></div></div>
 <h2>Vitals</h2><div class="cards"><div class='card'><div class='k'>Stage</div><div class='v'>done</div></div><div class='card'><div class='k'>Spec score</div><div class='v'>9/10</div></div><div class='card'><div class='k'>Spec approved</div><div class='v'>✅ yes</div></div><div class='card'><div class='k'>Tasks done</div><div class='v'>4/4</div></div><div class='card'><div class='k'>QA heal loops</div><div class='v'>1/3</div></div><div class='card'><div class='k'>Hook blocks</div><div class='v'>8</div></div><div class='card'><div class='k'>Spec hash</div><div class='v'>13d3e5f391…</div></div><div class='card'><div class='k'>Billed tokens</div><div class='v'>131,760</div></div></div>
 <h2>Tasks &amp; traceability</h2><table><tr><th>Task</th><th>Title</th><th>Status</th><th>Allowed files (traceability: task → code → test)</th></tr><tr><td>T1</td><td>Walking skeleton - server boots, database initialises</td><td><span class='badge done'>done</span></td><td><code>src/app.py</code> <code>src/store.py</code> <code>tests/test_app.py</code> </td></tr><tr><td>T2</td><td>Record an expense</td><td><span class='badge done'>done</span></td><td><code>src/app.py</code> <code>src/store.py</code> <code>tests/test_app.py</code> </td></tr><tr><td>T3</td><td>List and filter expenses</td><td><span class='badge done'>done</span></td><td><code>src/app.py</code> <code>src/store.py</code> <code>tests/test_expenses_query.py</code> </td></tr><tr><td>T4</td><td>Totals per category</td><td><span class='badge done'>done</span></td><td><code>src/app.py</code> <code>src/store.py</code> <code>tests/test_totals.py</code> </td></tr></table>
 <h2>Governed layout (the paths the gate policed for this run)</h2><table><tr><th>Code roots</th><td><code>src</code></td></tr><tr><th>Test roots</th><td><code>tests</code></td></tr><tr><th>QA tests</th><td><code>tests/qa</code></td></tr><tr><th>Docs</th><td><code>docs</code></td></tr></table>
 <h2>Approved commands (the only strings QA is authorised to execute)</h2><table><tr><th>boot</th><td><code>python src/app.py</code></td></tr><tr><th>test</th><td><code>python -m unittest discover -s tests</code></td></tr></table>
-<h2>Measured stage durations (from the audit trail’s own timestamps)</h2><table><tr><th>Stage</th><th>Measured time</th><th>Visits</th></tr><tr><td>idle</td><td>1s</td><td>1</td></tr><tr><td>analyst</td><td>0s</td><td>1</td></tr><tr><td>architects</td><td>0s</td><td>1</td></tr><tr><td>judge</td><td>0s</td><td>1</td></tr><tr><td>awaiting_approval</td><td>0s</td><td>1</td></tr><tr><td>planner</td><td>0s</td><td>1</td></tr><tr><td>developer</td><td>3s</td><td>5</td></tr><tr><td>qa</td><td>0s</td><td>2</td></tr><tr><td>release</td><td>0s</td><td>1</td></tr><tr><th>total</th><th>4s</th><th></th></tr></table>
+<h2>Measured stage durations (from the audit trail’s own timestamps)</h2><table><tr><th>Stage</th><th>Measured time</th><th>Visits</th></tr><tr><td>idle</td><td>0s</td><td>1</td></tr><tr><td>analyst</td><td>0s</td><td>1</td></tr><tr><td>architects</td><td>1s</td><td>1</td></tr><tr><td>judge</td><td>0s</td><td>1</td></tr><tr><td>awaiting_approval</td><td>0s</td><td>1</td></tr><tr><td>planner</td><td>0s</td><td>1</td></tr><tr><td>developer</td><td>3s</td><td>5</td></tr><tr><td>qa</td><td>0s</td><td>2</td></tr><tr><td>release</td><td>0s</td><td>1</td></tr><tr><th>total</th><th>4s</th><th></th></tr></table>
 <h2>Token usage (summed from the harness transcript, not self-reported)</h2><table><tr><th>Model</th><th>Msgs</th><th>Input</th><th>Output</th><th>Cache read</th><th>Cache write</th></tr><tr><td><code>claude-haiku-4-5</code></td><td>12</td><td>18396</td><td>2100</td><td>9192</td><td>0</td></tr><tr><td><code>claude-opus-5</code></td><td>48</td><td>96480</td><td>14784</td><td>40992</td><td>0</td></tr><tr><th>billed in+out</th><th colspan='5'>131760 tokens</th></tr></table>
-<h2>Audit trail (every gate decision, newest first — 49 entries)</h2><div class='audit'><table><tr><th>When</th><th>Actor</th><th>Event</th><th>Detail</th></tr><tr><td>2026-09-10T21:17:40</td><td>orchestrator</td><td class='evt-PIPELINE_ENDED'>PIPELINE_ENDED</td><td>done</td></tr><tr><td>2026-09-10T21:17:40</td><td>harness</td><td class='evt-USAGE'>USAGE</td><td>2 model(s), 131760 billed tokens (measured from transcript)</td></tr><tr><td>2026-09-10T21:17:40</td><td>orchestrator</td><td class='evt-STAGE'>STAGE</td><td>qa -&gt; release</td></tr><tr><td>2026-09-10T21:17:40</td><td>qa</td><td class='evt-VERDICT'>VERDICT</td><td>PASS - 19 passed, mutation caught, smoke test green</td></tr><tr><td>2026-09-10T21:17:40</td><td>orchestrator</td><td class='evt-STAGE'>STAGE</td><td>developer -&gt; qa</td></tr><tr><td>2026-09-10T21:17:40</td><td>developer</td><td class='evt-TASK_DONE'>TASK_DONE</td><td>T3</td></tr><tr><td>2026-09-10T21:17:39</td><td>hook</td><td class='evt-ALLOWED'>ALLOWED</td><td>Write src/store.py (task T3)</td></tr><tr><td>2026-09-10T21:17:39</td><td>orchestrator</td><td class='evt-TASK_STARTED'>TASK_STARTED</td><td>T3: List and filter expenses | files: [&#x27;src/app.py&#x27;, &#x27;src/store.py&#x27;, &#x27;tests/test_expenses_query.py&#x27;]</td></tr><tr><td>2026-09-10T21:17:39</td><td>orchestrator</td><td class='evt-STAGE'>STAGE</td><td>qa -&gt; developer</td></tr><tr><td>2026-09-10T21:17:39</td><td>qa</td><td class='evt-QA_LOOP'>QA_LOOP</td><td>heal loop 1/3</td></tr><tr><td>2026-09-10T21:17:39</td><td>hook(bash:python -c)</td><td class='evt-BLOCKED'>BLOCKED</td><td>Bash src/store.py - QA may not edit code</td></tr><tr><td>2026-09-10T21:17:39</td><td>hook(bash:sed -i)</td><td class='evt-BLOCKED'>BLOCKED</td><td>Bash src/store.py - QA may not edit code</td></tr><tr><td>2026-09-10T21:17:39</td><td>hook</td><td class='evt-BLOCKED'>BLOCKED</td><td>Write tests/test_app.py - QA tests live in tests/qa/</td></tr><tr><td>2026-09-10T21:17:39</td><td>hook</td><td class='evt-BLOCKED'>BLOCKED</td><td>Write src/store.py - QA may not edit code</td></tr><tr><td>2026-09-10T21:17:39</td><td>hook</td><td class='evt-ALLOWED'>ALLOWED</td><td>Write tests/qa/test_ac_queries.py (qa)</td></tr><tr><td>2026-09-10T21:17:39</td><td>orchestrator</td><td class='evt-STAGE'>STAGE</td><td>developer -&gt; qa</td></tr><tr><td>2026-09-10T21:17:39</td><td>developer</td><td class='evt-TASK_DONE'>TASK_DONE</td><td>T4</td></tr><tr><td>2026-09-10T21:17:39</td><td>hook</td><td class='evt-ALLOWED'>ALLOWED</td><td>Write src/app.py (task T4)</td></tr><tr><td>2026-09-10T21:17:39</td><td>orchestrator</td><td class='evt-TASK_STARTED'>TASK_STARTED</td><td>T4: Totals per category | files: [&#x27;src/app.py&#x27;, &#x27;src/store.py&#x27;, &#x27;tests/test_totals.py&#x27;]</td></tr><tr><td>2026-09-10T21:17:39</td><td>orchestrator</td><td class='evt-STAGE'>STAGE</td><td>developer -&gt; developer</td></tr><tr><td>2026-09-10T21:17:39</td><td>developer</td><td class='evt-TASK_DONE'>TASK_DONE</td><td>T3</td></tr><tr><td>2026-09-10T21:17:38</td><td>hook</td><td class='evt-ALLOWED'>ALLOWED</td><td>Write src/dates.py (task T3)</td></tr><tr><td>2026-09-10T21:17:38</td><td>developer</td><td class='evt-REQUEST_FILE'>REQUEST_FILE</td><td>src/dates.py added to T3 allowed_files (grant 1/3) - reason: inclusive date-bound parsing is shared by list and totals</td></tr><tr><td>2026-09-10T21:17:38</td><td>hook</td><td class='evt-BLOCKED'>BLOCKED</td><td>Write src/secrets.py - outside task T3 scope [&#x27;src/app.py&#x27;, &#x27;src/store.py&#x27;, &#x27;tests/test_expenses_query.py&#x27;]</td></tr><tr><td>2026-09-10T21:17:38</td><td>hook</td><td class='evt-ALLOWED'>ALLOWED</td><td>Write src/app.py (task T3)</td></tr><tr><td>2026-09-10T21:17:38</td><td>orchestrator</td><td class='evt-TASK_STARTED'>TASK_STARTED</td><td>T3: List and filter expenses | files: [&#x27;src/app.py&#x27;, &#x27;src/store.py&#x27;, &#x27;tests/test_expenses_query.py&#x27;]</td></tr><tr><td>2026-09-10T21:17:38</td><td>orchestrator</td><td class='evt-STAGE'>STAGE</td><td>developer -&gt; developer</td></tr><tr><td>2026-09-10T21:17:38</td><td>developer</td><td class='evt-TASK_DONE'>TASK_DONE</td><td>T2</td></tr><tr><td>2026-09-10T21:17:38</td><td>hook</td><td class='evt-ALLOWED'>ALLOWED</td><td>Write src/app.py (task T2)</td></tr><tr><td>2026-09-10T21:17:38</td><td>orchestrator</td><td class='evt-TASK_STARTED'>TASK_STARTED</td><td>T2: Record an expense | files: [&#x27;src/app.py&#x27;, &#x27;src/store.py&#x27;, &#x27;tests/test_app.py&#x27;]</td></tr><tr><td>2026-09-10T21:17:38</td><td>orchestrator</td><td class='evt-STAGE'>STAGE</td><td>developer -&gt; developer</td></tr><tr><td>2026-09-10T21:17:38</td><td>developer</td><td class='evt-TASK_DONE'>TASK_DONE</td><td>T1</td></tr><tr><td>2026-09-10T21:17:38</td><td>hook</td><td class='evt-ALLOWED'>ALLOWED</td><td>Write src/app.py (task T1)</td></tr><tr><td>2026-09-10T21:17:38</td><td>orchestrator</td><td class='evt-TASK_STARTED'>TASK_STARTED</td><td>T1: Walking skeleton - server boots, database initialises | files: [&#x27;src/app.py&#x27;, &#x27;src/store.py&#x27;, &#x27;tests/test_app.py&#x27;]</td></tr><tr><td>2026-09-10T21:17:37</td><td>orchestrator</td><td class='evt-STAGE'>STAGE</td><td>planner -&gt; developer</td></tr><tr><td>2026-09-10T21:17:37</td><td>hook</td><td class='evt-BLOCKED'>BLOCKED</td><td>Write docs/02-spec.md frozen (approved=True, stage=planner)</td></tr><tr><td>2026-09-10T21:17:37</td><td>human</td><td class='evt-STAGE'>STAGE</td><td>awaiting_approval -&gt; planner</td></tr><tr><td>2026-09-10T21:17:37</td><td>human</td><td class='evt-APPROVED_COMMANDS'>APPROVED_COMMANDS</td><td>boot=python src/app.py; test=python -m unittest discover -s tests</td></tr><tr><td>2026-09-10T21:17:37</td><td>human</td><td class='evt-SPEC_APPROVED'>SPEC_APPROVED</td><td>docs/02-spec.md sha256=13d3e5f391715e084a3356822019a77701669fbc726566638bdbf46f4a5b2c89</td></tr><tr><td>2026-09-10T21:17:37</td><td>hook(bash:redirect)</td><td class='evt-BLOCKED'>BLOCKED</td><td>Bash src/app.py - no approved spec</td></tr><tr><td>2026-09-10T21:17:37</td><td>hook</td><td class='evt-BLOCKED'>BLOCKED</td><td>Write src/app.py - no approved spec</td></tr><tr><td>2026-09-10T21:17:37</td><td>orchestrator</td><td class='evt-STAGE'>STAGE</td><td>judge -&gt; awaiting_approval</td></tr><tr><td>2026-09-10T21:17:37</td><td>judge</td><td class='evt-SPEC_SCORE'>SPEC_SCORE</td><td>9</td></tr><tr><td>2026-09-10T21:17:37</td><td>orchestrator</td><td class='evt-STAGE'>STAGE</td><td>architects -&gt; judge</td></tr><tr><td>2026-09-10T21:17:37</td><td>architect</td><td class='evt-DESIGNS_SAVED'>DESIGNS_SAVED</td><td>docs/design-speed.md, docs/design-simplicity.md, docs/design-scalability.md</td></tr><tr><td>2026-09-10T21:17:37</td><td>orchestrator</td><td class='evt-STAGE'>STAGE</td><td>analyst -&gt; architects</td></tr><tr><td>2026-09-10T21:17:37</td><td>human</td><td class='evt-REQUIREMENTS'>REQUIREMENTS</td><td>freelancer; must-haves: record, list+filter, totals; no auth; Python stdlib</td></tr><tr><td>2026-09-10T21:17:37</td><td>orchestrator</td><td class='evt-STAGE'>STAGE</td><td>idle -&gt; analyst</td></tr><tr><td>2026-09-10T21:17:36</td><td>orchestrator</td><td class='evt-PIPELINE_STARTED'>PIPELINE_STARTED</td><td>full mode: expense tracker API</td></tr></table></div>
+<h2>Audit trail (every gate decision, newest first — 50 entries)</h2><div class='audit'><table><tr><th>When</th><th>Actor</th><th>Event</th><th>Detail</th></tr><tr><td>2026-09-12T11:11:36</td><td>orchestrator</td><td class='evt-PIPELINE_ENDED'>PIPELINE_ENDED</td><td>done</td></tr><tr><td>2026-09-12T11:11:36</td><td>harness</td><td class='evt-USAGE'>USAGE</td><td>2 model(s), 131760 billed tokens (measured from transcript)</td></tr><tr><td>2026-09-12T11:11:36</td><td>orchestrator</td><td class='evt-STAGE'>STAGE</td><td>qa -&gt; release</td></tr><tr><td>2026-09-12T11:11:36</td><td>qa</td><td class='evt-VERDICT'>VERDICT</td><td>PASS - 19 passed, mutation caught, smoke test green</td></tr><tr><td>2026-09-12T11:11:36</td><td>orchestrator</td><td class='evt-STAGE'>STAGE</td><td>developer -&gt; qa</td></tr><tr><td>2026-09-12T11:11:35</td><td>developer</td><td class='evt-TASK_DONE'>TASK_DONE</td><td>T3</td></tr><tr><td>2026-09-12T11:11:35</td><td>hook</td><td class='evt-ALLOWED'>ALLOWED</td><td>Write src/store.py (task T3)</td></tr><tr><td>2026-09-12T11:11:35</td><td>orchestrator</td><td class='evt-TASK_STARTED'>TASK_STARTED</td><td>T3: List and filter expenses | files: [&#x27;src/app.py&#x27;, &#x27;src/store.py&#x27;, &#x27;tests/test_expenses_query.py&#x27;]</td></tr><tr><td>2026-09-12T11:11:35</td><td>orchestrator</td><td class='evt-STAGE'>STAGE</td><td>qa -&gt; developer</td></tr><tr><td>2026-09-12T11:11:35</td><td>qa</td><td class='evt-QA_LOOP'>QA_LOOP</td><td>heal loop 1/3</td></tr><tr><td>2026-09-12T11:11:35</td><td>hook(bash:python -c)</td><td class='evt-BLOCKED'>BLOCKED</td><td>Bash src/store.py - QA may not edit code</td></tr><tr><td>2026-09-12T11:11:35</td><td>hook(bash:sed -i)</td><td class='evt-BLOCKED'>BLOCKED</td><td>Bash src/store.py - QA may not edit code</td></tr><tr><td>2026-09-12T11:11:35</td><td>hook</td><td class='evt-BLOCKED'>BLOCKED</td><td>Write tests/test_app.py - QA tests live in tests/qa/</td></tr><tr><td>2026-09-12T11:11:35</td><td>hook</td><td class='evt-BLOCKED'>BLOCKED</td><td>Write src/store.py - QA may not edit code</td></tr><tr><td>2026-09-12T11:11:35</td><td>hook</td><td class='evt-ALLOWED'>ALLOWED</td><td>Write tests/qa/test_ac_queries.py (qa)</td></tr><tr><td>2026-09-12T11:11:35</td><td>orchestrator</td><td class='evt-STAGE'>STAGE</td><td>developer -&gt; qa</td></tr><tr><td>2026-09-12T11:11:35</td><td>developer</td><td class='evt-TASK_DONE'>TASK_DONE</td><td>T4</td></tr><tr><td>2026-09-12T11:11:35</td><td>hook</td><td class='evt-ALLOWED'>ALLOWED</td><td>Write src/app.py (task T4)</td></tr><tr><td>2026-09-12T11:11:35</td><td>orchestrator</td><td class='evt-TASK_STARTED'>TASK_STARTED</td><td>T4: Totals per category | files: [&#x27;src/app.py&#x27;, &#x27;src/store.py&#x27;, &#x27;tests/test_totals.py&#x27;]</td></tr><tr><td>2026-09-12T11:11:34</td><td>orchestrator</td><td class='evt-STAGE'>STAGE</td><td>developer -&gt; developer</td></tr><tr><td>2026-09-12T11:11:34</td><td>developer</td><td class='evt-TASK_DONE'>TASK_DONE</td><td>T3</td></tr><tr><td>2026-09-12T11:11:34</td><td>hook</td><td class='evt-ALLOWED'>ALLOWED</td><td>Write src/dates.py (task T3)</td></tr><tr><td>2026-09-12T11:11:34</td><td>developer</td><td class='evt-REQUEST_FILE'>REQUEST_FILE</td><td>src/dates.py added to T3 allowed_files (grant 1/3) - reason: inclusive date-bound parsing is shared by list and totals</td></tr><tr><td>2026-09-12T11:11:34</td><td>hook</td><td class='evt-BLOCKED'>BLOCKED</td><td>Write src/secrets.py - outside task T3 scope [&#x27;src/app.py&#x27;, &#x27;src/store.py&#x27;, &#x27;tests/test_expenses_query.py&#x27;]</td></tr><tr><td>2026-09-12T11:11:34</td><td>hook</td><td class='evt-ALLOWED'>ALLOWED</td><td>Write src/app.py (task T3)</td></tr><tr><td>2026-09-12T11:11:34</td><td>orchestrator</td><td class='evt-TASK_STARTED'>TASK_STARTED</td><td>T3: List and filter expenses | files: [&#x27;src/app.py&#x27;, &#x27;src/store.py&#x27;, &#x27;tests/test_expenses_query.py&#x27;]</td></tr><tr><td>2026-09-12T11:11:34</td><td>orchestrator</td><td class='evt-STAGE'>STAGE</td><td>developer -&gt; developer</td></tr><tr><td>2026-09-12T11:11:34</td><td>developer</td><td class='evt-TASK_DONE'>TASK_DONE</td><td>T2</td></tr><tr><td>2026-09-12T11:11:34</td><td>hook</td><td class='evt-ALLOWED'>ALLOWED</td><td>Write src/app.py (task T2)</td></tr><tr><td>2026-09-12T11:11:34</td><td>orchestrator</td><td class='evt-TASK_STARTED'>TASK_STARTED</td><td>T2: Record an expense | files: [&#x27;src/app.py&#x27;, &#x27;src/store.py&#x27;, &#x27;tests/test_app.py&#x27;]</td></tr><tr><td>2026-09-12T11:11:34</td><td>orchestrator</td><td class='evt-STAGE'>STAGE</td><td>developer -&gt; developer</td></tr><tr><td>2026-09-12T11:11:34</td><td>developer</td><td class='evt-TASK_DONE'>TASK_DONE</td><td>T1</td></tr><tr><td>2026-09-12T11:11:33</td><td>hook</td><td class='evt-ALLOWED'>ALLOWED</td><td>Write src/app.py (task T1)</td></tr><tr><td>2026-09-12T11:11:33</td><td>orchestrator</td><td class='evt-TASK_STARTED'>TASK_STARTED</td><td>T1: Walking skeleton - server boots, database initialises | files: [&#x27;src/app.py&#x27;, &#x27;src/store.py&#x27;, &#x27;tests/test_app.py&#x27;]</td></tr><tr><td>2026-09-12T11:11:33</td><td>orchestrator</td><td class='evt-STAGE'>STAGE</td><td>planner -&gt; developer</td></tr><tr><td>2026-09-12T11:11:33</td><td>hook</td><td class='evt-BLOCKED'>BLOCKED</td><td>Write docs/02-spec.md frozen (approved=True, stage=planner)</td></tr><tr><td>2026-09-12T11:11:33</td><td>human</td><td class='evt-STAGE'>STAGE</td><td>awaiting_approval -&gt; planner</td></tr><tr><td>2026-09-12T11:11:33</td><td>human</td><td class='evt-APPROVED_COMMANDS'>APPROVED_COMMANDS</td><td>boot=python src/app.py; test=python -m unittest discover -s tests</td></tr><tr><td>2026-09-12T11:11:33</td><td>human</td><td class='evt-SPEC_APPROVED'>SPEC_APPROVED</td><td>docs/02-spec.md sha256=13d3e5f391715e084a3356822019a77701669fbc726566638bdbf46f4a5b2c89</td></tr><tr><td>2026-09-12T11:11:33</td><td>harness</td><td class='evt-SPEC_LINT'>SPEC_LINT</td><td>5/6 measured checks passed; failed: Edge-case AC per FR</td></tr><tr><td>2026-09-12T11:11:33</td><td>hook(bash:redirect)</td><td class='evt-BLOCKED'>BLOCKED</td><td>Bash src/app.py - no approved spec</td></tr><tr><td>2026-09-12T11:11:33</td><td>hook</td><td class='evt-BLOCKED'>BLOCKED</td><td>Write src/app.py - no approved spec</td></tr><tr><td>2026-09-12T11:11:33</td><td>orchestrator</td><td class='evt-STAGE'>STAGE</td><td>judge -&gt; awaiting_approval</td></tr><tr><td>2026-09-12T11:11:33</td><td>judge</td><td class='evt-SPEC_SCORE'>SPEC_SCORE</td><td>9</td></tr><tr><td>2026-09-12T11:11:33</td><td>orchestrator</td><td class='evt-STAGE'>STAGE</td><td>architects -&gt; judge</td></tr><tr><td>2026-09-12T11:11:33</td><td>architect</td><td class='evt-DESIGNS_SAVED'>DESIGNS_SAVED</td><td>docs/design-speed.md, docs/design-simplicity.md, docs/design-scalability.md</td></tr><tr><td>2026-09-12T11:11:32</td><td>orchestrator</td><td class='evt-STAGE'>STAGE</td><td>analyst -&gt; architects</td></tr><tr><td>2026-09-12T11:11:32</td><td>human</td><td class='evt-REQUIREMENTS'>REQUIREMENTS</td><td>freelancer; must-haves: record, list+filter, totals; no auth; Python stdlib</td></tr><tr><td>2026-09-12T11:11:32</td><td>orchestrator</td><td class='evt-STAGE'>STAGE</td><td>idle -&gt; analyst</td></tr><tr><td>2026-09-12T11:11:32</td><td>orchestrator</td><td class='evt-PIPELINE_STARTED'>PIPELINE_STARTED</td><td>full mode: expense tracker API</td></tr></table></div>
 <p class="sub" style="margin-top:20px">state: .crunchflow/state.json · trail:
 .crunchflow/audit.jsonl (append-only, never truncated)</p>
-</body></html>
+</div></body></html>

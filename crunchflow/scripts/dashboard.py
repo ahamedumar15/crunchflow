@@ -17,47 +17,51 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cf_common as common  # noqa: E402  (sys.path must be set before this import)
+import cf_events  # noqa: E402  (sys.path must be set before this import)
+import cf_ui  # noqa: E402  (sys.path must be set before this import)
 
 PIPELINE = ["analyst", "architects", "judge", "awaiting_approval",
             "planner", "developer", "qa", "release"]
 
-CSS = """
-:root { color-scheme: dark; }
-* { box-sizing: border-box; margin: 0; }
-body { font-family: 'Segoe UI', system-ui, sans-serif; background: #0d1117;
-       color: #e6edf3; padding: 32px; max-width: 1100px; margin: 0 auto; }
-h1 { font-size: 26px; margin-bottom: 4px; }
-h2 { font-size: 15px; text-transform: uppercase; letter-spacing: .08em;
-     color: #8b949e; margin: 34px 0 12px; }
-.sub { color: #8b949e; margin-bottom: 26px; }
-.lights { display: flex; gap: 8px; flex-wrap: wrap; }
-.light { padding: 10px 14px; border-radius: 8px; font-size: 13px; font-weight: 600;
-         background: #161b22; border: 1px solid #30363d; color: #8b949e; }
-.light.done    { background: #12261e; border-color: #238636; color: #3fb950; }
-.light.current { background: #251a06; border-color: #d29922; color: #e3b341;
-                 box-shadow: 0 0 12px #d2992255; }
-.light.failed  { background: #2d1215; border-color: #da3633; color: #f85149; }
-.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
-.card { background: #161b22; border: 1px solid #30363d; border-radius: 10px; padding: 16px; }
-.card .k { font-size: 12px; color: #8b949e; text-transform: uppercase; letter-spacing: .06em; }
-.card .v { font-size: 24px; font-weight: 700; margin-top: 6px; }
-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #21262d; }
-th { color: #8b949e; font-weight: 600; }
-td code { background: #21262d; padding: 2px 6px; border-radius: 4px; font-size: 12px; }
-.badge { padding: 2px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; }
-.badge.done { background: #12261e; color: #3fb950; }
-.badge.in_progress { background: #251a06; color: #e3b341; }
-.badge.pending { background: #21262d; color: #8b949e; }
-.evt-BLOCKED, .evt-QA_LOOP_LIMIT { color: #f85149; font-weight: 700; }
-.evt-SPEC_APPROVED { color: #3fb950; font-weight: 700; }
-.evt-ESCAPE_HATCH, .evt-REQUEST_FILE { color: #e3b341; font-weight: 600; }
-.audit { max-height: 420px; overflow-y: auto; border: 1px solid #30363d; border-radius: 10px; }
+DASH_CSS = """
+.wrap{max-width:1080px;margin:0 auto;padding:var(--s-6) var(--s-5) var(--s-7)}
+h1{font-size:24px;letter-spacing:-.02em}
+h2{font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted);
+   margin:var(--s-7) 0 var(--s-4);font-weight:600}
+.sub{color:var(--muted);margin:6px 0 var(--s-6);font-size:13px}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(168px,1fr));
+       gap:var(--s-3)}
+.cards .card{padding:var(--s-4)}
+.cards .k{font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted)}
+.cards .v{font-size:22px;font-weight:650;margin-top:5px;letter-spacing:-.02em}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{text-align:left;padding:9px 11px;border-bottom:1px solid var(--border)}
+th{color:var(--muted);font-weight:600;font-size:11px;letter-spacing:.06em;
+   text-transform:uppercase}
+td code{background:var(--surface-2);padding:2px 7px;border-radius:var(--r-sm);
+        font-size:12px;font-family:var(--mono)}
+.badge{padding:3px 10px;border-radius:999px;font-size:11px;font-weight:600;
+       border:1px solid var(--border);color:var(--muted)}
+.badge.done{color:var(--ok);border-color:rgba(34,197,94,.4)}
+.badge.in_progress{color:var(--warn);border-color:rgba(245,158,11,.45)}
+.badge.pending{color:var(--muted)}
+.evt-BLOCKED,.evt-QA_LOOP_LIMIT{color:var(--danger);font-weight:700}
+.evt-SPEC_APPROVED{color:var(--ok);font-weight:700}
+.evt-ESCAPE_HATCH,.evt-REQUEST_FILE{color:var(--warn);font-weight:600}
+.audit{max-height:440px;overflow-y:auto;border:1px solid var(--border);
+       border-radius:var(--r-lg)}
+.growth{display:flex;gap:var(--s-6);flex-wrap:wrap;margin-top:var(--s-4)}
+.growth div{display:flex;flex-direction:column;gap:2px}
+.growth .n{font-size:19px;font-weight:650;letter-spacing:-.02em}
+.growth .l{font-size:10px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted)}
 """
 
+CSS = cf_ui.journey_css() + DASH_CSS
+
+
 TEMPLATE = """<!doctype html><html><head><meta charset="utf-8">
-<title>CrunchFlow Mission Control</title><style>%s</style></head><body>
-<h1>📡 CrunchFlow Mission Control</h1>
+<title>CrunchFlow Storyboard &mdash; run report</title><style>%s</style></head><body>
+<div class="wrap"><h1>CrunchFlow &mdash; run report</h1>
 <div class="sub">idea: <b>%s</b> &nbsp;·&nbsp; mode: %s &nbsp;·&nbsp; started: %s</div>
 <h2>%s</h2>%s
 <h2>Vitals</h2><div class="cards">%s</div>
@@ -69,35 +73,101 @@ TEMPLATE = """<!doctype html><html><head><meta charset="utf-8">
 <h2>Audit trail (every gate decision, newest first — %d entries)</h2>%s
 <p class="sub" style="margin-top:20px">state: .crunchflow/state.json · trail:
 .crunchflow/audit.jsonl (append-only, never truncated)</p>
-</body></html>"""
+</div></body></html>"""
 
 
 def esc(v):
     return html.escape(str(v if v is not None else ""))
 
 
-def stage_lights(state):
-    stage = state.get("stage", "idle")
-    failed = stage == "failed"
-    done_all = stage == "done"
-    # On failure, light up the stage it ACTUALLY failed at - not always QA.
-    failed_at = state.get("failed_at") if failed else None
-    if failed and failed_at in PIPELINE:
-        idx = PIPELINE.index(failed_at)
-    elif stage in PIPELINE:
-        idx = PIPELINE.index(stage)
+def _slot_html(slot):
+    """One fact, or a dash that says nobody measured it."""
+    if slot["v"] is None or slot["v"] == "":
+        value = ('<span class="unmeasured" title="not measured - nothing '
+                 'recorded this">--</span>')
     else:
-        idx = len(PIPELINE) if done_all else -1
-    cells = []
-    for i, s in enumerate(PIPELINE):
-        cls = "done" if (done_all or i < idx) else ("current" if i == idx else "")
-        if failed and s == failed_at:
-            cls = "failed"
-        label = "⏸ human gate" if s == "awaiting_approval" else s
-        cells.append('<div class="light %s">%s</div>' % (cls, esc(label)))
-    tail = ('<div class="light failed">⛔ FAILED</div>' if failed
-            else '<div class="light done">🎉 done</div>' if done_all else "")
-    return '<div class="lights">%s%s</div>' % ("".join(cells), tail)
+        value = esc(slot["v"])
+    return ('<div class="slot"><div class="k">%s</div>'
+            '<div class="v%s"%s>%s</div></div>'
+            % (esc(slot["k"]), " mono" if slot.get("mono") else "",
+               ' title="%s"' % esc(slot["hint"]) if slot.get("hint") else "",
+               value))
+
+
+def _moment_html(moment):
+    rows = "".join(
+        '<li data-ev="%s"><span class="verb">%s</span>'
+        '<span class="tgt">%s</span>%s</li>'
+        % (esc(entry["event"]),
+           "GRANTED" if entry["event"] == "REQUEST_FILE" else "DENIED",
+           esc(entry["target"]),
+           '<span class="why">%s</span>' % esc(entry["reason"])
+           if entry["reason"] else "")
+        for entry in moment["entries"])
+    tone = "warn" if moment["denied"] == 0 and moment["granted"] else "deny"
+    return ('<div class="moment" data-tone="%s"><div class="mnode">%s</div>'
+            '<h4>%s</h4><ul>%s</ul></div>'
+            % (tone, "!" if tone == "warn" else "&#9940;",
+               esc(moment["headline"]), rows))
+
+
+def journey(cwd=None):
+    """The build journey, finished - the same spine the live storyboard draws.
+
+    Rendered from cf_events.storyboard(), which is the function the live page
+    renders too, so the two cannot disagree about what happened. The report is
+    the storyboard in the past tense, and it is built from the same board.
+    """
+    board = cf_events.storyboard(cwd)
+    spans = {row["stage"]: row["seconds"] for row in board["clock"]["spans"]}
+    labels = {"running": "running", "complete": "done",
+              "blocked": "waiting on you", "failed": "failed", "waiting": ""}
+    out = []
+    for card in board["stages"]:
+        slots = "".join(_slot_html(slot) for slot in card["slots"])
+        body = '<div class="slots">%s</div>' % slots if slots else ""
+        if card["id"] == "architects" and card.get("lenses"):
+            settled = any(row["winner"] for row in card["lenses"])
+            body += '<div class="lenses">%s</div>' % "".join(
+                '<div class="lens" data-winner="%s" data-dim="%s">'
+                '<div class="n">%s%s</div><div class="s">%s</div></div>'
+                % (str(bool(row["winner"])).lower(),
+                   str(bool(settled and not row["winner"])).lower(),
+                   esc(row["lens"]),
+                   ' <span class="star">*</span>' if row["winner"] else "",
+                   ("%d lines" % row["lines"]) if row["lines"]
+                   else ("delivered" if row["saved"] else "not started"))
+                for row in card["lenses"])
+        if card["id"] == "judge" and card.get("merged"):
+            body += '<div class="note">Merged in: %s</div>' % esc(card["merged"])
+        seconds = spans.get(card["id"])
+        label = labels.get(card["state"], "")
+        out.append(
+            '<section class="stage" data-state="%s">'
+            '<div class="node"><svg viewBox="0 0 24 24">'
+            '<path d="%s" fill="none" stroke-width="2.6" stroke-linecap="round" '
+            'stroke-linejoin="round"/></svg></div>'
+            '<div class="card"><div class="hd"><h3>%s</h3>'
+            '<span class="role">%s</span><span class="right">'
+            '<span class="dur">%s</span>'
+            '<span class="pill" data-tone="%s">%s</span></span></div>'
+            '<div class="body">%s</div></div></section>'
+            % (card["state"], cf_ui.ICONS["check"], esc(card["label"]),
+               esc(card["role"]),
+               "%02d:%02d" % (seconds // 60, seconds % 60) if seconds else "",
+               card["state"] if label else "", label, body))
+        for moment in board["moments"]:
+            if moment["stage"] == card["id"]:
+                out.append(_moment_html(moment))
+    growth = "".join(
+        '<div><span class="n">%s</span><span class="l">%s</span></div>'
+        % ("--" if board["growth"][key] is None else board["growth"][key], name)
+        for key, name in (("requirements", "Requirements"),
+                          ("criteria", "Criteria"), ("tasks_done", "Tasks"),
+                          ("files", "Files"), ("tests", "Tests"),
+                          ("denials", "Denied")))
+    return ('<div class="spine">%s</div><div class="growth">%s</div>'
+            % ("".join(out), growth))
 
 
 def tasks_table(state):
@@ -236,7 +306,7 @@ def render(state, entries):
         second = ("Session scope", scope_table(session))
     else:
         cards = pipeline_cards(state, blocked, billed, done_tasks)
-        first = ("Pipeline", stage_lights(state))
+        first = ("The build journey", journey())
         second = ("Tasks &amp; traceability", tasks_table(state))
     cards_html = "".join(
         "<div class='card'><div class='k'>%s</div><div class='v'>%s</div></div>"

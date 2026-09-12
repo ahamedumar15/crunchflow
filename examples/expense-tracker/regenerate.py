@@ -26,6 +26,8 @@ PLUGIN = os.path.abspath(os.path.join(HERE, "..", "..", "crunchflow"))
 CF = os.path.join(PLUGIN, "scripts", "cf_state.py")
 GATE = os.path.join(PLUGIN, "hooks", "gate.py")
 DASH = os.path.join(PLUGIN, "scripts", "dashboard.py")
+CENTER = os.path.join(PLUGIN, "scripts", "cf_center.py")
+INDEX = os.path.join(PLUGIN, "scripts", "cf_index.py")
 
 
 def cf(*args):
@@ -82,7 +84,7 @@ def main():
     state_dir = os.path.join(HERE, ".crunchflow")
     if os.path.isdir(state_dir):
         shutil.rmtree(state_dir)
-    for stale in ("dashboard.html",):
+    for stale in ("dashboard.html", "storyboard.html"):
         if os.path.exists(os.path.join(HERE, stale)):
             os.remove(os.path.join(HERE, stale))
 
@@ -150,11 +152,20 @@ def main():
     print(cf("end", "--status", "done"))
     print("\n" + cf("timings"))
 
-    r = subprocess.run([sys.executable, DASH, "--out", "dashboard.html"], cwd=HERE,
+    # The storyboard's Analyst, Planner and growth slots read the derived
+    # context indices. Without them those slots correctly show "not measured",
+    # which is honest but makes a poor worked example - so build them here,
+    # from the same documents the pipeline would have built them from.
+    r = subprocess.run([sys.executable, INDEX, "build"], cwd=HERE,
                        capture_output=True, text=True)
-    if r.returncode != 0:
-        sys.exit("dashboard failed: " + r.stderr)
-    print(r.stdout.strip())
+    print(r.stdout.strip() or r.stderr.strip())
+
+    for script, out in ((DASH, "dashboard.html"), (CENTER, "storyboard.html")):
+        r = subprocess.run([sys.executable, script, "--out", out], cwd=HERE,
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            sys.exit("%s failed: %s" % (os.path.basename(script), r.stderr))
+        print(r.stdout.strip())
 
 
 if __name__ == "__main__":

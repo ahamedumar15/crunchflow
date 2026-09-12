@@ -1,0 +1,24 @@
+{
+  "counts": {
+    "findings": 0,
+    "unattributed": 0
+  },
+  "findings": [],
+  "kind": "qa_findings",
+  "qa_loops": 1,
+  "relationships": {
+    "ac_to_findings": {},
+    "file_to_findings": {},
+    "task_to_findings": {}
+  },
+  "schema": 1,
+  "source_sha256": "47ba7a8a2683456467eca59db4fe2fbee98d7ed1ef2f9e7e6f35c53c4c1ed246",
+  "sources": {
+    "qa_report": {
+      "lines": 42,
+      "path": "docs/04-qa-report.md",
+      "sha256": "47ba7a8a2683456467eca59db4fe2fbee98d7ed1ef2f9e7e6f35c53c4c1ed246"
+    }
+  },
+  "verdict": "PASS"
+}

@@ -1,0 +1,307 @@
+{
+  "acceptance_criteria": [
+    {
+      "declared": true,
+      "edge_case": false,
+      "id": "AC-1.1",
+      "requirement": "FR-1",
+      "text": "`POST /expenses` with a valid body returns 201 and a non-empty `id`."
+    },
+    {
+      "declared": true,
+      "edge_case": false,
+      "id": "AC-1.2",
+      "requirement": "FR-1",
+      "text": "the same expense then appears in `GET /expenses`. AC-1.3 (edge) `note` may be omitted and comes back as `\"\"`."
+    },
+    {
+      "declared": true,
+      "edge_case": false,
+      "id": "AC-1.3",
+      "requirement": "FR-1",
+      "text": "(edge) `note` may be omitted and comes back as `\"\"`."
+    },
+    {
+      "declared": true,
+      "edge_case": true,
+      "id": "AC-2.1",
+      "requirement": "FR-2",
+      "text": "`amount: 0` -> 400 `amount_not_positive`. AC-2.2 (edge) `amount: -5` -> 400. AC-2.3 (edge) `amount: \"ten\"` -> 400."
+    },
+    {
+      "declared": true,
+      "edge_case": true,
+      "id": "AC-2.2",
+      "requirement": "FR-2",
+      "text": "(edge) `amount: -5` -> 400. AC-2.3 (edge) `amount: \"ten\"` -> 400."
+    },
+    {
+      "declared": true,
+      "edge_case": true,
+      "id": "AC-2.3",
+      "requirement": "FR-2",
+      "text": "(edge) `amount: \"ten\"` -> 400."
+    },
+    {
+      "declared": true,
+      "edge_case": true,
+      "id": "AC-3.1",
+      "requirement": "FR-3",
+      "text": "`category: \"yacht\"` -> 400 `unknown_category`. AC-3.2 (edge) `category: \"TRAVEL\"` is accepted and stored as `travel`."
+    },
+    {
+      "declared": true,
+      "edge_case": false,
+      "id": "AC-3.2",
+      "requirement": "FR-3",
+      "text": "(edge) `category: \"TRAVEL\"` is accepted and stored as `travel`."
+    },
+    {
+      "declared": true,
+      "edge_case": true,
+      "id": "AC-4.1",
+      "requirement": "FR-4",
+      "text": "two expenses come back newest-date-first. AC-4.2 (edge) an empty database returns `[]`, not 404."
+    },
+    {
+      "declared": true,
+      "edge_case": true,
+      "id": "AC-4.2",
+      "requirement": "FR-4",
+      "text": "(edge) an empty database returns `[]`, not 404."
+    },
+    {
+      "declared": true,
+      "edge_case": false,
+      "id": "AC-5.1",
+      "requirement": "FR-5",
+      "text": "a range including only one of two expenses returns exactly that one; both bounds inclusive."
+    },
+    {
+      "declared": true,
+      "edge_case": true,
+      "id": "AC-5.2",
+      "requirement": "FR-5",
+      "text": "(edge) `from` later than `to` returns `[]`. AC-5.3 (edge) `from=2026-13-01` -> 400 `bad_date`."
+    },
+    {
+      "declared": true,
+      "edge_case": true,
+      "id": "AC-5.3",
+      "requirement": "FR-5",
+      "text": "(edge) `from=2026-13-01` -> 400 `bad_date`."
+    },
+    {
+      "declared": true,
+      "edge_case": true,
+      "id": "AC-6.1",
+      "requirement": "FR-6",
+      "text": "totals sum per category across multiple expenses. AC-6.2 (edge) an empty range returns `{}`."
+    },
+    {
+      "declared": true,
+      "edge_case": true,
+      "id": "AC-6.2",
+      "requirement": "FR-6",
+      "text": "(edge) an empty range returns `{}`."
+    },
+    {
+      "declared": true,
+      "edge_case": true,
+      "id": "AC-7.1",
+      "requirement": "FR-7",
+      "text": "expenses posted before a restart are returned after it. AC-7.2 (edge) a missing database file is created with the schema on boot."
+    },
+    {
+      "declared": true,
+      "edge_case": true,
+      "id": "AC-7.2",
+      "requirement": "FR-7",
+      "text": "(edge) a missing database file is created with the schema on boot."
+    }
+  ],
+  "approval": {
+    "approved_sha256": "13d3e5f391715e084a3356822019a77701669fbc726566638bdbf46f4a5b2c89",
+    "matches_approved": true,
+    "spec_approved": true
+  },
+  "counts": {
+    "acceptance_criteria": 17,
+    "requirements": 7
+  },
+  "kind": "requirements",
+  "relationships": {
+    "ac_to_fr": {
+      "AC-1.1": "FR-1",
+      "AC-1.2": "FR-1",
+      "AC-1.3": "FR-1",
+      "AC-2.1": "FR-2",
+      "AC-2.2": "FR-2",
+      "AC-2.3": "FR-2",
+      "AC-3.1": "FR-3",
+      "AC-3.2": "FR-3",
+      "AC-4.1": "FR-4",
+      "AC-4.2": "FR-4",
+      "AC-5.1": "FR-5",
+      "AC-5.2": "FR-5",
+      "AC-5.3": "FR-5",
+      "AC-6.1": "FR-6",
+      "AC-6.2": "FR-6",
+      "AC-7.1": "FR-7",
+      "AC-7.2": "FR-7"
+    },
+    "fr_to_ac": {
+      "FR-1": [
+        "AC-1.1",
+        "AC-1.2",
+        "AC-1.3"
+      ],
+      "FR-2": [
+        "AC-2.1",
+        "AC-2.2",
+        "AC-2.3"
+      ],
+      "FR-3": [
+        "AC-3.1",
+        "AC-3.2"
+      ],
+      "FR-4": [
+        "AC-4.1",
+        "AC-4.2"
+      ],
+      "FR-5": [
+        "AC-5.1",
+        "AC-5.2",
+        "AC-5.3"
+      ],
+      "FR-6": [
+        "AC-6.1",
+        "AC-6.2"
+      ],
+      "FR-7": [
+        "AC-7.1",
+        "AC-7.2"
+      ]
+    },
+    "orphan_criteria": [],
+    "requirements_without_edge_case": [
+      "FR-1"
+    ],
+    "uncovered_requirements": []
+  },
+  "requirements": [
+    {
+      "acceptance_criteria": [
+        "AC-1.1",
+        "AC-1.2",
+        "AC-1.3"
+      ],
+      "covered": true,
+      "edge_case_criteria": [],
+      "id": "FR-1",
+      "number": 1,
+      "text": "`POST /expenses` stores an expense (amount, currency, category, date, note) and returns it with a generated id."
+    },
+    {
+      "acceptance_criteria": [
+        "AC-2.1",
+        "AC-2.2",
+        "AC-2.3"
+      ],
+      "covered": true,
+      "edge_case_criteria": [
+        "AC-2.1",
+        "AC-2.2",
+        "AC-2.3"
+      ],
+      "id": "FR-2",
+      "number": 2,
+      "text": "`POST /expenses` rejects a non-positive amount with HTTP 400 and a machine-readable error code."
+    },
+    {
+      "acceptance_criteria": [
+        "AC-3.1",
+        "AC-3.2"
+      ],
+      "covered": true,
+      "edge_case_criteria": [
+        "AC-3.1"
+      ],
+      "id": "FR-3",
+      "number": 3,
+      "text": "`POST /expenses` rejects an unknown category with HTTP 400."
+    },
+    {
+      "acceptance_criteria": [
+        "AC-4.1",
+        "AC-4.2"
+      ],
+      "covered": true,
+      "edge_case_criteria": [
+        "AC-4.1",
+        "AC-4.2"
+      ],
+      "id": "FR-4",
+      "number": 4,
+      "text": "`GET /expenses` lists stored expenses, newest first."
+    },
+    {
+      "acceptance_criteria": [
+        "AC-5.1",
+        "AC-5.2",
+        "AC-5.3"
+      ],
+      "covered": true,
+      "edge_case_criteria": [
+        "AC-5.2",
+        "AC-5.3"
+      ],
+      "id": "FR-5",
+      "number": 5,
+      "text": "`GET /expenses?from=&to=` filters by inclusive date range."
+    },
+    {
+      "acceptance_criteria": [
+        "AC-6.1",
+        "AC-6.2"
+      ],
+      "covered": true,
+      "edge_case_criteria": [
+        "AC-6.1",
+        "AC-6.2"
+      ],
+      "id": "FR-6",
+      "number": 6,
+      "text": "`GET /totals` returns the sum per category over an optional date range."
+    },
+    {
+      "acceptance_criteria": [
+        "AC-7.1",
+        "AC-7.2"
+      ],
+      "covered": true,
+      "edge_case_criteria": [
+        "AC-7.1",
+        "AC-7.2"
+      ],
+      "id": "FR-7",
+      "number": 7,
+      "text": "Data survives a process restart."
+    }
+  ],
+  "requirements_source": "brief",
+  "schema": 1,
+  "source_sha256": "13d3e5f391715e084a3356822019a77701669fbc726566638bdbf46f4a5b2c89",
+  "sources": {
+    "brief": {
+      "lines": 30,
+      "path": "docs/01-brief.md",
+      "sha256": "c6af7e74a09b12e92636ba4bb54dc4f5aac74b48f26f5669760298776e97facc"
+    },
+    "spec": {
+      "lines": 66,
+      "path": "docs/02-spec.md",
+      "sha256": "13d3e5f391715e084a3356822019a77701669fbc726566638bdbf46f4a5b2c89"
+    }
+  }
+}

@@ -1,4 +1,4 @@
-"""The Command Center — cf_events.py (model) and cf_center.py (renderer).
+"""The Storyboard server — cf_events.py (model) and cf_center.py (renderer).
 
 A dashboard that visualises governance is worth exactly as much as its honesty.
 Two properties matter more than any pixel, and most of these tests are about
@@ -200,7 +200,7 @@ class CommandCenterTest(unittest.TestCase):
         result = subprocess.run([sys.executable, CENTER], cwd=self.cwd,
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        with open(os.path.join(self.cwd, "command-center.html"),
+        with open(os.path.join(self.cwd, "storyboard.html"),
                   encoding="utf-8") as f:
             return f.read()
 
@@ -212,7 +212,7 @@ class CommandCenterTest(unittest.TestCase):
         self.assertNotIn("cdn", html.lower())
         self.assertNotIn("<script src=", html)
         self.assertNotIn("https://", html)
-        self.assertIn("<title>CrunchFlow Command Center</title>", html)
+        self.assertIn("<title>CrunchFlow Storyboard</title>", html)
 
     def test_the_embedded_model_is_valid_json(self):
         self.run_pipeline()
@@ -567,7 +567,7 @@ class AutostartTest(unittest.TestCase):
         self.assert_came_up()
         with urllib.request.urlopen(
                 "http://127.0.0.1:%d/" % self.port, timeout=5) as response:
-            self.assertIn(b"CrunchFlow Command Center", response.read())
+            self.assertIn(b"CrunchFlow Storyboard", response.read())
         self.center("--stop")
 
         for path, body in before.items():

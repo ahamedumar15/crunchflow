@@ -1,0 +1,20 @@
+{
+  "counts": {
+    "files": 0,
+    "parsed": 0,
+    "symbols": 0
+  },
+  "files": [],
+  "kind": "symbols",
+  "roots": {
+    "code": [
+      "src"
+    ],
+    "qa_test": "tests/qa",
+    "test": [
+      "tests"
+    ]
+  },
+  "schema": 1,
+  "source_sha256": null
+}

@@ -1,7 +1,7 @@
 # CrunchFlow 📡
 
 [![CI](https://github.com/ahamedumar15/crunchflow/actions/workflows/ci.yml/badge.svg)](https://github.com/ahamedumar15/crunchflow/actions/workflows/ci.yml)
-[![tests](https://img.shields.io/badge/governance%20tests-369-brightgreen)](crunchflow/tests)
+[![tests](https://img.shields.io/badge/governance%20tests-460-brightgreen)](crunchflow/tests)
 [![python](https://img.shields.io/badge/python-3.9%20%E2%80%93%203.13-blue)](https://github.com/ahamedumar15/crunchflow/actions/workflows/ci.yml)
 [![license](https://img.shields.io/badge/license-MIT-black)](LICENSE)
 [![dependencies](https://img.shields.io/badge/dependencies-0-blueviolet)](crunchflow/scripts)
@@ -150,25 +150,39 @@ back split, so you know which half is evidence:
 
 ## Watch it live
 
-The Release stage writes `command-center.html` — the whole run as a replayable
-war room: the pipeline graph, every governance intercept, the stage timeline,
-token spend per model, and the project digital twin. It is a static file, so it
-opens from `file://` with no server and keeps working as an artefact of the run.
+The Release stage writes `storyboard.html` — the run as a single vertical build
+journey. An idea moves down the spine through the Analyst, three competing
+Architects, the Judge, the human approval gate, the Planner, a test-first
+Developer and an adversarial QA, and **every governance intercept lands inline,
+between the stages where it actually happened**. It is a static file, so it
+opens from `file://` with no server — and because it embeds a frame of the
+board after every single audit event, it **replays the whole run** with nothing
+running anywhere.
 
-To watch a run *as it happens* instead, serve it:
+**[→ Open the worked example's storyboard](examples/expense-tracker/storyboard.html)**
+— a real recorded run with eight real gate denials, four of them QA trying to
+edit the code it was grading.
+
+To watch a run *as it happens*, serve it:
 
 ```
-python <plugin>/scripts/cf_center.py --serve     # http://127.0.0.1:7717
+python <plugin>/scripts/cf_center.py --serve     # http://127.0.0.1:8787
+python <plugin>/scripts/cf_center.py --demo      # replay the worked example
 ```
 
-The page then polls for events after the last sequence number it holds — a
-delta, not a refetch — and the graph advances as the pipeline moves.
+The page then takes a server-sent event stream and the journey advances as the
+pipeline moves; if the stream will not hold it falls back to a `?since=<seq>`
+delta poll, which shows the same events a second later and never gives up.
 
-To have it come up on its own, opt in per project:
+A CrunchFlow command opens it for you: `/crunchflow:crunch`,
+`/crunchflow:crunch-approve` and `/crunchflow:govern` each run `--launch`,
+which starts the server if nothing is on the port and opens a real browser tab.
+Opt out with `{"command_center": {"open_browser": false}}`. To have a server
+come up at session start instead, opt in per project:
 
 ```json
 // .crunchflow/config.json
-{ "command_center": { "autostart": true, "port": 7717 } }
+{ "command_center": { "autostart": true, "port": 8787 } }
 ```
 
 A `SessionStart` hook then starts it detached the first time you open the
@@ -176,13 +190,31 @@ project, and `cf_center.py --stop` shuts it down. It is off by default and
 `autostart` must be literally `true` — installing a plugin should never quietly
 open a listening socket on your machine, and a truthy typo should not either.
 The port is the lock: a second session finds the first session's server and
-shares it rather than starting a rival.
+shares it rather than starting a rival. (`--autostart` never opens a browser;
+it fires before a human has typed anything. `--launch` does, because a human
+just typed the command that starts the run.)
 
-**The dashboard is a reader, and this does not change that.** The server binds
-`127.0.0.1` only, serves exactly two routes (the page and the event model),
-defines no POST/PUT/DELETE, and opens nothing under the project for writing. It
-cannot approve a spec, move a stage or widen a scope. It proves governance; it
-is not part of it, and it must never become a way round it.
+**Nothing on it is a number a model reported about itself.** Every slot names a
+source — requirements counted from the brief the Analyst wrote, the winning
+lens read from the spec's own `Base design:` line, the sha256 the approval was
+bound to, denials counted from the trail. A slot with no source renders as a
+dash that says *not measured*, and there is a test that fails if one is ever
+filled in without one. That is why the page reports **acceptance criteria
+covered**, which is measured, and never a line-coverage percentage, which is
+not measured anywhere in CrunchFlow.
+
+**The storyboard is a reader, and this does not change that.** The server binds
+`127.0.0.1` only, serves four read-only GET routes (the page, the event model,
+the replay frames, the stream), defines no POST/PUT/DELETE, and opens nothing
+under the project for writing. It cannot approve a spec, move a stage or widen
+a scope. It proves governance; it is not part of it, and it must never become a
+way round it.
+
+The final `dashboard.html` is the same page in the past tense — the identical
+spine, cards, palette and type, drawn from the identical `storyboard()`
+function, with the full tables beneath it. A test asserts both pages carry a
+byte-identical design-token block, because "we will keep the two stylesheets in
+step" is exactly the promise that decays.
 
 ## Why prompts aren't enough (and what is)
 
@@ -255,7 +287,9 @@ condition on which the gate is already denying code writes.
 
 ## Test the governance layer
 
-The enforcement code is itself under test — **369 tests** covering every gate rule, the state machine's legal transitions, artefact preconditions and budgets, the spec-hash binding (tamper → denied → restore → allowed), Bash write-target governance (including QA's seven ways of trying to reach `src/`, eight ordinary commands that must *not* trip it, and every rule re-checked with the hook running from a different working directory), configurable code/test roots (the same rules driven against a Java layout, longest-prefix classification, a config that cannot move mid-run), governed sessions (scope enforcement through both the file tools and the shell, the pipeline machinery refused mid-session, an unrestricted session that denies nothing but records everything), the request-file budget, path-traversal refusal, the mutation round-trip and its crash window, transcript-derived usage, a parallel-writers regression, and gate-bypass hardening (UTF-8 BOM stdin, case-varied paths on case-insensitive filesystems).
+The enforcement code is itself under test — **460 tests** covering every gate rule, the state machine's legal transitions, artefact preconditions and budgets, the spec-hash binding (tamper → denied → restore → allowed), Bash write-target governance (including QA's seven ways of trying to reach `src/`, eight ordinary commands that must *not* trip it, and every rule re-checked with the hook running from a different working directory), configurable code/test roots (the same rules driven against a Java layout, longest-prefix classification, a config that cannot move mid-run), governed sessions (scope enforcement through both the file tools and the shell, the pipeline machinery refused mid-session, an unrestricted session that denies nothing but records everything), the request-file budget, path-traversal refusal, the mutation round-trip and its crash window, transcript-derived usage, a parallel-writers regression, and gate-bypass hardening (UTF-8 BOM stdin, case-varied paths on case-insensitive filesystems).
+
+The storyboard is held to the same standard, because a page that visualises governance is worth exactly as much as its honesty: the derivation is tested slot by slot against the worked example, a frame may not show a fact the audit prefix has not yet announced (so replay cannot leak the future into the past), every replay frame must equal the board at that event, counters may never go backwards, the eight denials must group into the four beats they actually form, and both pages must carry a byte-identical design-token block.
 
 The context layer is held to the same standard, because a shortcut that quietly
 widens what an agent sees would be a governance hole wearing an optimisation's
@@ -277,7 +311,7 @@ CI runs the whole suite on **Ubuntu, Windows and macOS × Python 3.9–3.13** �
 
 ## What's in the box
 
-7 agent definitions (9 pipeline roles — the architect runs ×3), 5 commands, 2 skills, 2 `PreToolUse` hook matchers plus a `Stop` hook, and 9 plain-Python scripts:
+7 agent definitions (9 pipeline roles — the architect runs ×3), 5 commands, 2 skills, 2 `PreToolUse` hook matchers plus a `Stop` hook, and 11 plain-Python scripts:
 
 | Script | What it does |
 |---|---|
@@ -289,7 +323,10 @@ CI runs the whole suite on **Ubuntu, Windows and macOS × Python 3.9–3.13** �
 | `cf_lint.py` | measures six of the ten SPEC SCORE points |
 | `cf_trace.py` | resolves FR → AC → task → code → test |
 | `mutate.py` | QA's mutation spot-check, outside Claude's editing tools |
-| `dashboard.py` | renders the run from state + audit trail |
+| `cf_events.py` | normalises the audit trail into the storyboard model |
+| `cf_ui.py` | the design system both pages import |
+| `cf_center.py` | renders and serves the live storyboard |
+| `dashboard.py` | renders the finished run report |
 
 The two skills carry the *reasoning* behind the rules; the rules themselves live
 in the prompts and the linter, in exactly one place each, with tests that fail if
