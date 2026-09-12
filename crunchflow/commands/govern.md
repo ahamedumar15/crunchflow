@@ -18,6 +18,8 @@ Setup facts:
 
 3. **Start it.** `CF govern --intent "<intent>" [--scope "<paths>"]`. Relay its output verbatim — it states what is writable and what is not.
 
+   Then: `PY "${CLAUDE_PLUGIN_ROOT}/scripts/cf_center.py" --launch` — opens the live storyboard so the human can watch the gate decide in real time, which is the whole point of a governed session. Exits 0 whatever happens; never block on it.
+
 4. **Then just work.** Make the change the human asked for, normally. Two things are different:
    - A write outside the scope is **denied by the hook**, not by you. When that happens, do not work around it: either the file genuinely belongs to this change — then run `CF request-file <path> --reason "..."`, which grants and logs it — or the scope was right and the write was wrong.
    - Every write is recorded. That is a feature, not surveillance: at the end the human gets a list of exactly what changed and what was refused.

@@ -297,7 +297,8 @@ CONFIG_BASENAME = "config.json"
 # The Command Center's live server is opt-in, per project. Installing a plugin
 # must never silently open a listening socket on someone's machine, so the
 # default is off and a human turns it on by writing this block by hand.
-COMMAND_CENTER_DEFAULTS = {"autostart": False, "port": 7717}
+COMMAND_CENTER_DEFAULTS = {"autostart": False, "port": 7717,
+                           "open_browser": True}
 MIN_PORT, MAX_PORT = 1024, 65535
 
 DEFAULT_CONFIG = {
@@ -394,6 +395,13 @@ def load_config(cwd=None):
         port = center.get("port")
         if isinstance(port, int) and not isinstance(port, bool)                 and MIN_PORT <= port <= MAX_PORT:
             config["command_center"]["port"] = port
+        # `is False` on purpose, and deliberately the mirror image of the rule
+        # above. `autostart` opens a listening socket nobody asked for, so it
+        # demands an explicit yes. A browser tab opens only on --launch, which
+        # runs because a human typed a CrunchFlow command - so it is the
+        # requested behaviour, and this flag is how you opt OUT of it.
+        if center.get("open_browser") is False:
+            config["command_center"]["open_browser"] = False
     return config
 
 

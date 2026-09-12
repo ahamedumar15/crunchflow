@@ -24,6 +24,8 @@ Setup facts:
 
 1. **Init.** Extract the idea text (strip a `--quick` flag if present). If `CF show --projection orchestrator` reports an active pipeline, tell the user and stop — never clobber a run (to abandon one: `CF end --status failed` then `CF reset`). Otherwise: `CF init --idea "<idea>" [--quick]`
 
+   Then, immediately: `PY "${CLAUDE_PLUGIN_ROOT}/scripts/cf_center.py" --launch` — brings the live storyboard up in the user's browser and leaves it there for the whole run, refreshing once a second as the trail grows. It exits 0 whatever happens and writes nothing but its own pidfile, so it can never cost you a run; do not wait on it or report it beyond a one-line "watching live at <url>".
+
 2. **Requirements interview — ask the user BEFORE any analysis.** This is the one place you genuinely gather rather than dispatch: the brief is built from the user's stated requirements, not from guesses. Ask ONE round of up to 4 targeted questions (use the AskUserQuestion tool if available, otherwise plain text, and wait):
    - Who will use it, and for what main scenario?
    - Which 2-4 features are must-haves for v1?

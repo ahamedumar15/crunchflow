@@ -380,11 +380,15 @@ class AutostartConfigTest(unittest.TestCase):
         return cf_common.load_config(self.cwd)["command_center"]
 
     def test_autostart_is_off_until_a_human_switches_it_on(self):
-        self.assertEqual(self.settings(), {"autostart": False, "port": 7717})
+        self.assertEqual(self.settings(),
+                         {"autostart": False, "port": 7717,
+                          "open_browser": True})
 
     def test_a_project_can_switch_it_on_and_move_the_port(self):
         self.write_config({"autostart": True, "port": 8123})
-        self.assertEqual(self.settings(), {"autostart": True, "port": 8123})
+        self.assertEqual(self.settings(),
+                         {"autostart": True, "port": 8123,
+                          "open_browser": True})
 
     def test_a_non_boolean_autostart_does_not_count_as_consent(self):
         """A string is not a human saying yes, and 1 is not either."""
@@ -413,12 +417,15 @@ class AutostartConfigTest(unittest.TestCase):
         h.cf(self.cwd, "config", "--preset", "java")
         config = cf_common.load_config(self.cwd)
         self.assertEqual(config["command_center"],
-                         {"autostart": True, "port": 8123})
+                         {"autostart": True, "port": 8123,
+                          "open_browser": True})
         self.assertIn("src/main/java", config["code_roots"])
 
     def test_a_command_center_block_that_is_not_an_object_is_ignored(self):
         self.write_config("on")
-        self.assertEqual(self.settings(), {"autostart": False, "port": 7717})
+        self.assertEqual(self.settings(),
+                         {"autostart": False, "port": 7717,
+                          "open_browser": True})
 
 
 class AutostartTest(unittest.TestCase):
@@ -566,6 +573,133 @@ class AutostartTest(unittest.TestCase):
         for path, body in before.items():
             with open(path, "rb") as f:
                 self.assertEqual(f.read(), body, "%s was modified" % path)
+
+
+class LaunchTest(unittest.TestCase):
+    """cf_center.py --launch - what a CrunchFlow command runs when a run begins.
+
+    Unlike --autostart this needs no config opt-in, because it never fires on
+    its own: a human typed the command that started the run. What it must never
+    do is cost anybody that run, so every path through it still exits 0.
+
+    The browser itself is stubbed throughout. A test suite that opened real
+    tabs would be unrunnable on CI and intolerable locally.
+    """
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.cwd = self._tmp.name
+        self.addCleanup(self._tmp.cleanup)
+        self.port = free_port()
+        h.cf(self.cwd, "init", "--idea", "item store")
+        self.set_port(self.port)
+
+    def set_port(self, port, **extra):
+        path = os.path.join(self.cwd, ".crunchflow", "config.json")
+        try:
+            with open(path, encoding="utf-8") as f:
+                config = json.load(f)
+        except (OSError, ValueError):
+            config = {}
+        config["command_center"] = dict({"port": port}, **extra)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(config, f)
+
+    def stub_browser(self):
+        """Record what would have been opened, open nothing."""
+        opened = []
+        original = cf_center.open_browser
+        cf_center.open_browser = lambda port: (opened.append(port), True)[1]
+        self.addCleanup(setattr, cf_center, "open_browser", original)
+        return opened
+
+    def test_it_starts_a_server_and_opens_the_page_at_it(self):
+        opened = self.stub_browser()
+        self.addCleanup(cf_center.stop, self.cwd)
+        self.assertEqual(cf_center.launch(self.cwd), 0)
+        self.assertTrue(listening(self.port), "no server after --launch")
+        self.assertEqual(opened, [self.port])
+
+    def test_it_reuses_a_running_server_rather_than_starting_a_rival(self):
+        """Phase 1 opens it; /crunch-approve must not start a second one."""
+        opened = self.stub_browser()
+        self.addCleanup(cf_center.stop, self.cwd)
+        cf_center.launch(self.cwd)
+        self.assertTrue(listening(self.port))
+        pid = os.path.join(self.cwd, ".crunchflow", "command-center.pid")
+        with open(pid, encoding="utf-8") as f:
+            first = f.read().strip()
+
+        self.assertEqual(cf_center.launch(self.cwd), 0)
+        with open(pid, encoding="utf-8") as f:
+            self.assertEqual(f.read().strip(), first, "a rival server was started")
+        # The tab, though, is opened again on purpose: the human ran another
+        # command, and may well have closed the first one.
+        self.assertEqual(opened, [self.port, self.port])
+
+    def test_open_browser_false_serves_without_opening_anything(self):
+        self.set_port(self.port, open_browser=False)
+        opened = self.stub_browser()
+        self.addCleanup(cf_center.stop, self.cwd)
+        self.assertEqual(cf_center.launch(self.cwd), 0)
+        self.assertTrue(listening(self.port), "opting out of the tab killed the server")
+        self.assertEqual(opened, [], "open_browser: false still opened a browser")
+
+    def test_a_machine_with_no_browser_still_gets_its_run(self):
+        """Headless CI, a broken BROWSER env - the run proceeds regardless."""
+        original = cf_center.open_browser
+        cf_center.open_browser = lambda _port: False
+        self.addCleanup(setattr, cf_center, "open_browser", original)
+        self.addCleanup(cf_center.stop, self.cwd)
+        self.assertEqual(cf_center.launch(self.cwd), 0)
+        self.assertTrue(listening(self.port), "no browser cost us the server")
+
+    def test_the_real_opener_swallows_everything(self):
+        """open_browser is the one place a stray exception could kill a run."""
+        import webbrowser
+        original = webbrowser.open
+        webbrowser.open = lambda *_a, **_k: (_ for _ in ()).throw(OSError("nope"))
+        self.addCleanup(setattr, webbrowser, "open", original)
+        self.assertFalse(cf_center.open_browser(self.port))
+
+    def test_a_squatted_port_is_not_evicted_and_does_not_raise(self):
+        squatter = socket.socket()
+        squatter.bind(("127.0.0.1", self.port))
+        squatter.listen(1)
+        self.addCleanup(squatter.close)
+        opened = self.stub_browser()
+        self.assertEqual(cf_center.launch(self.cwd), 0)
+        self.assertFalse(os.path.exists(
+            os.path.join(self.cwd, ".crunchflow", "command-center.pid")))
+        # Something IS listening there, so pointing a browser at it is right.
+        self.assertEqual(opened, [self.port])
+
+    def test_wait_for_port_gives_up_rather_than_hanging(self):
+        start = time.time()
+        self.assertFalse(cf_center.wait_for_port(free_port(), timeout=0.5))
+        self.assertLess(time.time() - start, 5.0, "wait_for_port overran its timeout")
+
+    def test_autostart_still_opens_no_browser(self):
+        """Session start must not steal focus. Only --launch opens a tab."""
+        opened = self.stub_browser()
+        self.set_port(self.port, autostart=True)
+        self.addCleanup(cf_center.stop, self.cwd)
+        self.assertEqual(cf_center.autostart(self.cwd), 0)
+        self.assertTrue(listening(self.port))
+        self.assertEqual(opened, [], "--autostart opened a browser")
+
+
+class LiveRefreshTest(unittest.TestCase):
+    def test_the_page_polls_once_a_second(self):
+        with open(CENTER, encoding="utf-8") as f:
+            source = f.read()
+        self.assertIn("setInterval(poll, 1000)", source)
+
+    def test_it_still_asks_only_for_what_it_has_not_seen(self):
+        """A one-second refresh must stay a delta, not a refetch."""
+        with open(CENTER, encoding="utf-8") as f:
+            source = f.read()
+        self.assertIn("api/model?since=", source)
 
 
 if __name__ == "__main__":

@@ -6,15 +6,24 @@ graph, the live activity feed, the governance intercepts, the timeline, the
 token centre and the project digital twin - plus full replay, because the audit
 trail is already a timestamped recording of everything that occurred.
 
-Two modes, one renderer:
+Three modes, one renderer:
 
     python cf_center.py                 # write command-center.html and stop
     python cf_center.py --serve         # same page, served live on 127.0.0.1
+    python cf_center.py --launch        # serve it AND open a real browser at it
 
 The page embeds the whole event model at generation time, so it works from
 file:// with no server, and is a complete artefact of the run. When a server IS
-running, the page polls it for events after the last sequence number it holds -
-a delta, not a refetch - and the war room updates as the pipeline moves.
+running, the page polls it once a second for events after the last sequence
+number it holds - a delta, not a refetch - and the war room updates as the
+pipeline moves.
+
+`--launch` is what a CrunchFlow command runs the moment it activates a run: it
+starts the server if nothing is on the port, waits for the socket to accept,
+and opens the page in the human's browser. It needs no config opt-in because it
+never fires on its own - a human typed the command that starts the run.
+`--autostart` stays browserless for the opposite reason: it fires at session
+start, before anyone has asked for anything.
 
 **This is a reader.** It opens state.json, audit.jsonl and the context indices,
 and opens nothing for writing. It cannot approve a spec, move a stage, or widen
@@ -31,6 +40,8 @@ import signal
 import socket
 import subprocess
 import sys
+import time
+import threading
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cf_common  # noqa: E402  (sys.path must be set before this import)
@@ -518,7 +529,10 @@ async function poll() {
 }
 
 bounds(); setCut(null);
-if (LIVE) { setInterval(poll, 2000); }
+/* One second: the page is live to within a second OF THE AUDIT TRAIL, which is
+   the only freshness claim the data supports - an event exists once the gate or
+   cf_state.py has appended it, not before. */
+if (LIVE) { setInterval(poll, 1000); }
 </script>
 </body>
 </html>
@@ -563,7 +577,7 @@ def make_server(address, handler):
     return LocalServer(address, handler)
 
 
-def serve(port=DEFAULT_PORT, cwd=None):
+def serve(port=DEFAULT_PORT, cwd=None, open_browser_when_up=False):
     """A read-only localhost server. Two routes, no writes, no other paths.
 
     Deliberately not a static file server: it will not hand out anything from
@@ -610,6 +624,11 @@ def serve(port=DEFAULT_PORT, cwd=None):
     # crashes on its own startup banner is a poor advertisement for governance.
     print("CrunchFlow Command Center  ->  http://127.0.0.1:%d" % port)
     print("read-only; serves the event model and nothing else. Ctrl-C to stop.")
+    if open_browser_when_up:
+        # serve_forever() never returns, so the knock has to happen off this
+        # thread. Daemon, so a Ctrl-C during the wait still exits at once.
+        threading.Thread(target=lambda: wait_for_port(port) and open_browser(port),
+                         daemon=True).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -646,27 +665,14 @@ def port_is_free(port):
         probe.close()
 
 
-def autostart(cwd=None):
-    """What the SessionStart hook runs. Returns 0 on every path, always.
+def spawn_detached(port, cwd=None):
+    """Start the server in its own process and record its pid. True if spawned.
 
-    It fires before a human has typed anything, so nothing here is worth
-    interrupting a session for: no project, no consent, a port already taken,
-    or a spawn that will not spawn all mean the same thing - do nothing,
-    quietly. The port IS the lock, so a second session finds the first
-    session's server and shares it rather than starting a rival.
+    The one place a server is launched from, so `--autostart` and `--launch`
+    cannot drift apart - and the one place the pidfile is written, which is
+    what keeps this script's whole write surface at its page plus that pid.
     """
     base = cwd or os.getcwd()
-    if not os.path.isdir(cf_common.state_dir(base)):
-        return 0                              # not a CrunchFlow project
-    settings = cf_common.load_config(base).get("command_center") or {}
-    if settings.get("autostart") is not True:
-        return 0                              # nobody asked for a server
-    port = settings.get("port") or DEFAULT_PORT
-    if not port_is_free(port):
-        # Our own server from an earlier session, or a stranger. Neither is
-        # ours to evict, and both mean there is nothing left to do.
-        return 0
-
     command = [sys.executable, os.path.abspath(__file__),
                "--serve", "--port", str(port)]
     options = {"cwd": base, "stdin": subprocess.DEVNULL,
@@ -681,7 +687,106 @@ def autostart(cwd=None):
         with open(pid_path(base), "w", encoding="utf-8") as f:
             f.write(str(child.pid))
     except (OSError, ValueError):
-        return 0                              # a dashboard is never worth a crash
+        return False                          # a dashboard is never worth a crash
+    return True
+
+
+def wait_for_port(port, timeout=8.0):
+    """Block until the server accepts a connection. False if it never does.
+
+    A browser pointed at a socket that is not listening yet shows an error
+    page, and the human's first sight of the storyboard would be a failure
+    that had already fixed itself. So we knock first.
+    """
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        probe = socket.socket()
+        probe.settimeout(0.4)
+        try:
+            probe.connect(("127.0.0.1", port))
+            return True
+        except OSError:
+            time.sleep(0.1)
+        finally:
+            probe.close()
+    return False
+
+
+def open_browser(port):
+    """Open the storyboard in the human's real browser. Never raises.
+
+    Imported here rather than at module scope: `webbrowser` probes the
+    environment for browsers when it is first imported, and a reader that may
+    run inside a hook should not pay for that unless somebody is actually
+    opening one.
+    """
+    url = "http://127.0.0.1:%d" % port
+    try:
+        import webbrowser
+        return bool(webbrowser.open(url))
+    except Exception:                         # noqa: BLE001 - a tab is never worth a crash
+        return False
+
+
+def launch(cwd=None, port=None):
+    """Bring the live storyboard up in front of the human. Always returns 0.
+
+    This is what a CrunchFlow command runs the moment it activates a run: make
+    sure a server is up, wait for the socket, and open the page in a real
+    browser. Unlike --autostart it needs no config opt-in, because it does not
+    fire on its own - it fires because a human typed a command that starts a
+    run, and watching that run is the point of the page.
+
+    Every failure is silent and non-fatal. A pipeline that will not start
+    because a browser would not open would be an absurd way to lose a run.
+    """
+    base = cwd or os.getcwd()
+    settings = cf_common.load_config(base).get("command_center") or {}
+    port = port or settings.get("port") or DEFAULT_PORT
+
+    fresh = False
+    if port_is_free(port):
+        fresh = spawn_detached(port, base)
+        if not fresh:
+            return 0
+    # Whoever owns it, the page is at that port; an existing server from an
+    # earlier command is exactly what we want to reuse rather than rival.
+    if not wait_for_port(port):
+        return 0
+    print("CrunchFlow Storyboard  ->  http://127.0.0.1:%d%s"
+          % (port, "" if fresh else "  (already running)"))
+    if settings.get("open_browser") is not False:
+        open_browser(port)
+    return 0
+
+
+def autostart(cwd=None):
+    """What the SessionStart hook runs. Returns 0 on every path, always.
+
+    It fires before a human has typed anything, so nothing here is worth
+    interrupting a session for: no project, no consent, a port already taken,
+    or a spawn that will not spawn all mean the same thing - do nothing,
+    quietly. The port IS the lock, so a second session finds the first
+    session's server and shares it rather than starting a rival.
+
+    It deliberately does NOT open a browser. Opening a tab is what --launch
+    does, because a human typed a command and is waiting to watch; doing it at
+    session start would mean opening a project stole focus from whatever the
+    human was actually doing.
+    """
+    base = cwd or os.getcwd()
+    if not os.path.isdir(cf_common.state_dir(base)):
+        return 0                              # not a CrunchFlow project
+    settings = cf_common.load_config(base).get("command_center") or {}
+    if settings.get("autostart") is not True:
+        return 0                              # nobody asked for a server
+    port = settings.get("port") or DEFAULT_PORT
+    if not port_is_free(port):
+        # Our own server from an earlier session, or a stranger. Neither is
+        # ours to evict, and both mean there is nothing left to do.
+        return 0
+    if not spawn_detached(port, base):
+        return 0
     print("CrunchFlow Command Center  ->  http://127.0.0.1:%d" % port)
     return 0
 
@@ -720,6 +825,11 @@ def main():
                         help="serve it live on 127.0.0.1 instead of writing a file")
     parser.add_argument("--autostart", action="store_true",
                         help="start it detached IF this project opted in")
+    parser.add_argument("--launch", action="store_true",
+                        help="start it if needed and open it in a real browser "
+                             "(what a CrunchFlow command runs when a run begins)")
+    parser.add_argument("--open", action="store_true",
+                        help="with --serve: open a browser once the port is up")
     parser.add_argument("--stop", action="store_true",
                         help="stop the server this project autostarted")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
@@ -727,10 +837,14 @@ def main():
 
     if args.autostart:
         return autostart()
+    if args.launch:
+        # Only an explicit --port overrides the configured one.
+        chosen = args.port if args.port != DEFAULT_PORT else None
+        return launch(port=chosen)
     if args.stop:
         return stop()
     if args.serve:
-        return serve(args.port)
+        return serve(args.port, open_browser_when_up=args.open)
     path = write(args.out)
     data = cf_events.model()
     print("command center written: %s" % path)
