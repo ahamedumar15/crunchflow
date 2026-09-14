@@ -133,8 +133,25 @@ def _seconds(a, b):
     return max(0, int((end - start).total_seconds()))
 
 
-def load(cwd=None):
-    """(state, audit entries). Neither is required to exist."""
+def load(cwd=None, data=None):
+    """(state, audit entries). Neither is required to exist.
+
+    `data` is an already-loaded (state, entries) pair, handed in whole instead
+    of read from `cwd`. It is how an archived run becomes readable without the
+    archive changing shape: `reset` files a run away as `state-<stamp>.json`
+    beside `state-<stamp>-audit.jsonl`, and no value of `cwd` can make
+    `common.state_path()` resolve to those names. The caller resolves them -
+    `archived()` below does it - and every derivation downstream runs on the
+    pair exactly as it runs on a live one.
+
+    The rule that keeps this honest: when `data` is given, NOTHING on disk is
+    consulted, here or in any reader that threads it. A derivation that fell
+    back to the live project would quietly mix this project's documents into
+    another run's figures, and a wrong number is worse than a missing one.
+    """
+    if data is not None:
+        state, entries = data
+        return (state if isinstance(state, dict) else {}), list(entries or [])
     base = cwd or os.getcwd()
     try:
         with open(common.state_path(base), "r", encoding="utf-8") as f:
@@ -144,6 +161,87 @@ def load(cwd=None):
     if not isinstance(state, dict):
         state = {}
     return state, common.read_audit(base, state=state)
+
+
+def _config_for(base, data, state):
+    """The layout this run was actually held to.
+
+    A live run reads `.crunchflow/config.json`; an archived one carries its own
+    config inside the state it was filed away with, which is the layout that run
+    was governed under rather than whatever the project uses now.
+    """
+    if data is None:
+        return common.load_config(base)
+    config = dict(common.DEFAULT_CONFIG)
+    carried = state.get("config")
+    if isinstance(carried, dict):
+        config.update({k: v for k, v in carried.items() if v is not None})
+    return config
+
+
+def archive_dir(cwd=None):
+    """Where `cf_state.py reset` files completed runs."""
+    return os.path.join(common.state_dir(cwd or os.getcwd()), "archive")
+
+
+def archives(cwd=None):
+    """Archived runs, newest first: {stamp, state_path, audit_path, audit}.
+
+    Reads the layout `reset` already writes and renames nothing. `audit` is
+    False when a run was filed without its trail - three separate replaces mean
+    a crash between them leaves exactly that, and it is reported rather than
+    smoothed over.
+    """
+    base = archive_dir(cwd)
+    try:
+        names = sorted(os.listdir(base), reverse=True)
+    except OSError:
+        return []
+    out = []
+    for name in names:
+        if not (name.startswith("state-") and name.endswith(".json")):
+            continue
+        stem = name[:-len(".json")]
+        trail = os.path.join(base, stem + "-audit.jsonl")
+        out.append({"stamp": stem[len("state-"):],
+                    "state_path": os.path.join(base, name),
+                    "audit_path": trail,
+                    "audit": os.path.isfile(trail)})
+    return out
+
+
+def archived(state_path):
+    """(state, entries) for one archived run, ready to hand to any reader.
+
+    The trail is the sibling `-audit.jsonl` the same `reset` wrote. A run filed
+    without one still loads: its state is real, and the derivations that need
+    the trail will report nothing rather than inventing a run with no events.
+    """
+    try:
+        with open(state_path, "r", encoding="utf-8") as f:
+            state = json.load(f)
+    except (OSError, ValueError):
+        state = {}
+    if not isinstance(state, dict):
+        state = {}
+    entries = []
+    stem = state_path[:-len(".json")] if state_path.endswith(".json") else state_path
+    try:
+        with open(stem + "-audit.jsonl", "r", encoding="utf-8",
+                  errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue      # a torn line loses one event, never the trail
+                if isinstance(entry, dict):
+                    entries.append(entry)
+    except OSError:
+        entries = list(state.get("audit") or [])
+    return state, entries
 
 
 def classify(entry, stage):
@@ -203,9 +301,9 @@ def classify(entry, stage):
     return out
 
 
-def events(cwd=None, since=0):
+def events(cwd=None, since=0, data=None):
     """The whole run as one ordered stream, with stage attribution."""
-    state, entries = load(cwd)
+    state, entries = load(cwd, data)
     stage, started, out = "idle", None, []
     for index, entry in enumerate(entries):
         if entry.get("event") == "PIPELINE_STARTED":
@@ -222,9 +320,9 @@ def events(cwd=None, since=0):
     return [e for e in out if e["seq"] > since]
 
 
-def graph(cwd=None):
+def graph(cwd=None, data=None):
     """War-room nodes. State comes from real transitions, never from guesses."""
-    state, entries = load(cwd)
+    state, entries = load(cwd, data)
     current = state.get("stage", "idle")
     failed = current == "failed"
     visited, entered = [], {}
@@ -270,9 +368,9 @@ def graph(cwd=None):
             "spec_approved": bool(state.get("spec_approved"))}
 
 
-def governance(cwd=None):
+def governance(cwd=None, data=None):
     """Every gate decision, plus the counts that make the story legible."""
-    stream = [e for e in events(cwd) if e["kind"] == "governance"]
+    stream = [e for e in events(cwd, data=data) if e["kind"] == "governance"]
     counts = {}
     for event in stream:
         counts[event["event"]] = counts.get(event["event"], 0) + 1
@@ -287,9 +385,9 @@ def governance(cwd=None):
     }
 
 
-def timeline(cwd=None):
+def timeline(cwd=None, data=None):
     """Stage spans with measured durations, plus turns where they were recorded."""
-    state, entries = load(cwd)
+    state, entries = load(cwd, data)
     rows = common.stage_timings(entries)
     history = state.get("usage_history") or []
     turns = {}
@@ -314,14 +412,14 @@ def timeline(cwd=None):
     }
 
 
-def resources(cwd=None):
+def resources(cwd=None, data=None):
     """Token usage. Per MODEL, because that is what the transcript records.
 
     Per-AGENT attribution does not exist: the harness transcript does not say
     which subagent produced a message. usage_history gives per-STAGE deltas,
     which is the closest honest thing, and it is reported as such.
     """
-    state, _entries = load(cwd)
+    state, _entries = load(cwd, data)
     usage = state.get("usage") or {}
     models = []
     for name, counters in sorted(usage.items()):
@@ -345,19 +443,30 @@ def resources(cwd=None):
         # statement the transcript actually supports.
         "cache_share": round(100.0 * cached / (cached + sum(m["input"] for m in models)), 1)
         if (cached or billed) else None,
-        "by_stage": timeline(cwd)["spans"],
+        "by_stage": timeline(cwd, data)["spans"],
         "measured": bool(models),
         "source": state.get("usage_source"),
     }
 
 
-def twin(cwd=None):
-    """The project digital twin, from the derived context indices."""
+def twin(cwd=None, data=None):
+    """The project digital twin, from the derived context indices.
+
+    The indices are the one part of a run that injection cannot carry: `reset`
+    files them under `state-<stamp>-context/`, and the injected pair is state
+    and trail. An archived run therefore reports an empty twin rather than the
+    live project's index, and every slot fed from it reads as not measured.
+    """
     base = cwd or os.getcwd()
-    state, _entries = load(base)
+    state, _entries = load(base, data)
     context = os.path.join(common.state_dir(base), "context")
+    # Captured outside the closure on purpose: `index` binds its own `data` from
+    # json.load, so reading the parameter by that name inside it would shadow.
+    injected = data is not None
 
     def index(name):
+        if injected:
+            return {}
         try:
             with open(os.path.join(context, name), "r", encoding="utf-8") as f:
                 data = json.load(f)
@@ -407,7 +516,7 @@ def twin(cwd=None):
     }
 
 
-def arena(cwd=None):
+def arena(cwd=None, data=None):
     """The architect tournament, from what was actually recorded.
 
     Confidence, progress and self-assessed trade-offs are NOT here, because
@@ -416,10 +525,10 @@ def arena(cwd=None):
     says it does not do. The panel shows the designs, the measured spec lint
     and the score - and says plainly what is not measured.
     """
-    state, _entries = load(cwd)
+    state, _entries = load(cwd, data)
     lint = state.get("spec_lint") or {}
     return {
-        "lenses": graph(cwd)["architects"],
+        "lenses": graph(cwd, data)["architects"],
         "spec_score": state.get("spec_score"),
         "measured_score": lint.get("measured_score"),
         "measured_max": lint.get("measured_max"),
@@ -430,8 +539,17 @@ def arena(cwd=None):
     }
 
 
-def _doc_text(base, key):
-    """One of the pipeline's documents, or None if it has not been written."""
+def _doc_text(base, key, data=None):
+    """One of the pipeline's documents, or None if it has not been written.
+
+    None for every injected run: `reset` archives state, trail and context, and
+    leaves `docs/` where it is, so an archived run's documents are not
+    addressable. Reading the live project's copy here would report this
+    project's requirement count as that run's, which is the failure this whole
+    read path is arranged to avoid.
+    """
+    if data is not None:
+        return None
     rel = common.doc_paths(common.load_config(base)).get(key)
     if not rel:
         return None
@@ -451,7 +569,7 @@ def _count_bullets(text, heading):
     return total
 
 
-def brief_stats(cwd=None):
+def brief_stats(cwd=None, data=None):
     """What the Analyst wrote down, counted from the brief itself.
 
     The brief carries requirements, not acceptance criteria, so "edge cases"
@@ -459,7 +577,7 @@ def brief_stats(cwd=None):
     non-positive amount with HTTP 400" does, FR-1 "stores an expense" does not.
     That is a real property of the brief rather than a number about it.
     """
-    text = _doc_text(cwd or os.getcwd(), "brief")
+    text = _doc_text(cwd or os.getcwd(), "brief", data)
     if text is None:
         return {"requirements": None, "edge_requirements": None,
                 "non_goals": None}
@@ -472,9 +590,9 @@ def brief_stats(cwd=None):
     }
 
 
-def spec_stats(cwd=None):
+def spec_stats(cwd=None, data=None):
     """The merged spec's acceptance criteria, and how many exercise an edge."""
-    text = _doc_text(cwd or os.getcwd(), "spec")
+    text = _doc_text(cwd or os.getcwd(), "spec", data)
     if text is None:
         return {"criteria": None, "edge_criteria": None, "lines": None}
     criteria = common.ac_entries(text)
@@ -486,28 +604,34 @@ def spec_stats(cwd=None):
     }
 
 
-def merge_decision(cwd=None):
+def merge_decision(cwd=None, data=None):
     """Which design won and what was grafted in - the Judge's own sentence.
 
     Read from the spec rather than recorded in state, because the Judge already
     writes it there and a second copy is a second thing that can disagree.
     """
-    match = BASE_DESIGN_RE.search(_doc_text(cwd or os.getcwd(), "spec") or "")
+    match = BASE_DESIGN_RE.search(
+        _doc_text(cwd or os.getcwd(), "spec", data) or "")
     if not match:
         return {"winner": None, "merged": None}
     merged = (match.group("merged") or "").strip()
     return {"winner": match.group("lens").lower(), "merged": merged or None}
 
 
-def designs(cwd=None):
-    """The three tournament artifacts, as they exist on disk."""
+def designs(cwd=None, data=None):
+    """The three tournament artifacts, as they exist on disk.
+
+    An injected run reports all three as unsaved: the files are not archived,
+    and the live project's copies belong to a different run.
+    """
     base = cwd or os.getcwd()
-    docs_root = common.load_config(base).get("docs_root") or "docs"
+    state, _entries = load(base, data)
+    docs_root = _config_for(base, data, state).get("docs_root") or "docs"
     out = []
     for lens in LENSES:
         rel = "%s/design-%s.md" % (docs_root, lens)
         path = os.path.join(base, *rel.split("/"))
-        saved = os.path.isfile(path)
+        saved = data is None and os.path.isfile(path)
         out.append({"lens": lens, "path": rel, "saved": saved,
                     "lines": common.count_lines(path) if saved else None})
     return out
@@ -529,7 +653,7 @@ def _headline(stage, denied, granted):
     return " · ".join(parts)
 
 
-def moments(cwd=None, upto=None):
+def moments(cwd=None, upto=None, data=None):
     """Governance intercepts, grouped into the beats they actually form.
 
     Consecutive entries within the same STAGE collapse into one moment. Neither
@@ -543,7 +667,7 @@ def moments(cwd=None, upto=None):
     groups them; every actor, tool and reason survives on the entries.
     """
     out = []
-    for event in events(cwd):
+    for event in events(cwd, data=data):
         if upto is not None and event["seq"] > upto:
             break
         if event["event"] not in MOMENT_EVENTS:
@@ -752,7 +876,7 @@ def _card_state(node, fold, spec_approved):
     return "complete" if fold.passed(stage) else "waiting"
 
 
-def storyboard(cwd=None, upto=None):
+def storyboard(cwd=None, upto=None, data=None):
     """The whole story as of event `upto`: stages, moments, growth, clock.
 
     Pure: the same audit trail and the same `upto` always produce the same
@@ -760,10 +884,11 @@ def storyboard(cwd=None, upto=None):
     frame be the very frame the live view passed through.
     """
     base = cwd or os.getcwd()
-    state, entries = load(base)
-    config = common.load_config(base)
+    state, entries = load(base, data)
+    config = _config_for(base, data, state)
 
-    stream = [e for e in events(base) if upto is None or e["seq"] <= upto]
+    stream = [e for e in events(base, data=data)
+              if upto is None or e["seq"] <= upto]
     fold = _Fold()
     for event in stream:
         fold.feed(event, config)
@@ -771,23 +896,23 @@ def storyboard(cwd=None, upto=None):
     spec_approved = fold.spec_sha is not None
     # A document's numbers appear at the moment the trail says it was finished,
     # never before: the files are on disk now, but the story has not got there.
-    brief = (brief_stats(base) if fold.passed("analyst")
+    brief = (brief_stats(base, data) if fold.passed("analyst")
              else {"requirements": None, "edge_requirements": None,
                    "non_goals": None})
-    spec = (spec_stats(base) if fold.passed("judge")
+    spec = (spec_stats(base, data) if fold.passed("judge")
             else {"criteria": None, "edge_criteria": None, "lines": None})
-    decision = (merge_decision(base) if fold.passed("judge")
+    decision = (merge_decision(base, data) if fold.passed("judge")
                 else {"winner": None, "merged": None})
     lenses = [dict(row, saved=row["saved"] and fold.designs_saved,
                    lines=row["lines"] if fold.designs_saved else None,
                    winner=(row["lens"] == decision["winner"]))
-              for row in designs(base)]
+              for row in designs(base, data)]
     lint = state.get("spec_lint") or {}
     tasks_total = len(state.get("tasks") or []) if fold.passed("planner") else None
     # The only coverage figure CrunchFlow measures: acceptance criteria a task
     # claims, resolved by ID in the context index. Line coverage is measured
     # nowhere, so it is reported nowhere.
-    twin_now = twin(base) if fold.passed("planner") else {}
+    twin_now = twin(base, data) if fold.passed("planner") else {}
     covered = ("%d/%d" % (twin_now["criteria_covered"], twin_now["criteria"])
                if twin_now.get("criteria") else None)
     files = fold.writes["code"]
@@ -887,7 +1012,7 @@ def storyboard(cwd=None, upto=None):
     }
 
 
-def frames(cwd=None, budget=FRAME_BUDGET):
+def frames(cwd=None, budget=FRAME_BUDGET, data=None):
     """One board per event, so replay is the frames live already passed through.
 
     A board is a few kilobytes and a real run is tens of events, so frames are
@@ -896,23 +1021,23 @@ def frames(cwd=None, budget=FRAME_BUDGET):
     caps a pathological trail by dropping the OLDEST frames: a replay that
     starts late is a smaller lie than a page that will not load.
     """
-    total = len(events(cwd))
+    total = len(events(cwd, data=data))
     first = max(1, total - budget + 1)
     out = []
     for seq in range(first, total + 1):
-        board = storyboard(cwd, upto=seq)
+        board = storyboard(cwd, upto=seq, data=data)
         out.append({"seq": seq, "ts": board["clock"]["now"], "board": board})
     return out
 
 
-def model(cwd=None, since=0, with_frames=False):
+def model(cwd=None, since=0, with_frames=False, data=None):
     """Everything the page renders, in one payload.
 
     `frames` is opt-in: it is the largest thing here and a live poll wants
     the delta, not the whole recording. The page embeds it once at render
     time and the server offers it on its own route.
     """
-    state, entries = load(cwd)
+    state, entries = load(cwd, data)
     session = state.get("governed") or {}
     return {
         "schema": SCHEMA,
@@ -933,15 +1058,15 @@ def model(cwd=None, since=0, with_frames=False):
                         "intent": session.get("intent"),
                         "scope": session.get("scope") or []} if session else None,
         },
-        "events": events(cwd, since=since),
-        "graph": graph(cwd),
-        "governance": governance(cwd),
-        "timeline": timeline(cwd),
-        "resources": resources(cwd),
-        "twin": twin(cwd),
-        "arena": arena(cwd),
-        "storyboard": storyboard(cwd),
-        "frames": frames(cwd) if with_frames else None,
+        "events": events(cwd, since=since, data=data),
+        "graph": graph(cwd, data),
+        "governance": governance(cwd, data),
+        "timeline": timeline(cwd, data),
+        "resources": resources(cwd, data),
+        "twin": twin(cwd, data),
+        "arena": arena(cwd, data),
+        "storyboard": storyboard(cwd, data=data),
+        "frames": frames(cwd, data=data) if with_frames else None,
     }
 
 
