@@ -253,6 +253,112 @@ JOURNEY_CSS = """
 
 # Stroke-only glyphs on a 24-box, drawn at 1.5px. Inline because the page
 # fetches nothing.
+PANELS_CSS = """
+/* -- run intelligence -------------------------------------------------------
+   The measurements the journey itself has no room for. Every figure in this
+   deck was derived in cf_events.py under test; these rules render it and
+   never recompute it, so a panel cannot disagree with the spine above it.
+   Shared by import for the same reason the journey is: the live page and the
+   run report draw one deck in two tenses. */
+.intel{
+  display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));
+  gap:var(--s-4);
+}
+.intel-head{
+  display:flex;align-items:baseline;justify-content:space-between;
+  gap:var(--s-3);flex-wrap:wrap;margin-bottom:var(--s-3);
+}
+.intel-note{font-size:var(--f-1);color:var(--muted);margin:0;max-width:none}
+
+.panel{
+  background:var(--surface);border:1px solid var(--border);
+  border-radius:var(--r-md);padding:var(--s-4);min-width:0;
+}
+.panel > h3{
+  font-size:var(--f-2);font-weight:600;letter-spacing:.01em;
+  display:flex;align-items:center;justify-content:space-between;gap:var(--s-2);
+}
+.panel .why{
+  font-size:var(--f-1);color:var(--muted);line-height:1.45;
+  margin:6px 0 var(--s-3);max-width:none;
+}
+.panel .slots{gap:var(--s-3)}
+.panel .slot .v{font-size:var(--f-3)}
+.panel table{margin-top:var(--s-2)}
+.panel table th,.panel table td{padding:6px var(--s-2)}
+.panel--wide{grid-column:1/-1}
+
+/* a proportional bar - one row, segments sized by share of the whole */
+.bar{
+  display:flex;height:8px;border-radius:var(--r-pill);overflow:hidden;
+  background:var(--surface-2);margin:var(--s-3) 0 var(--s-2);
+}
+.bar span{min-width:2px;background:var(--border)}
+.bar span[data-tone=ok]{background:var(--ok)}
+.bar span[data-tone=warn]{background:var(--warn)}
+.bar span[data-tone=danger]{background:var(--danger)}
+.bar span[data-tone=live]{background:var(--live)}
+.legend{
+  display:flex;flex-wrap:wrap;gap:var(--s-1) var(--s-3);
+  font-size:var(--f-1);color:var(--muted);
+}
+.legend span{display:inline-flex;align-items:center;white-space:nowrap}
+.legend i{width:8px;height:8px;border-radius:2px;display:inline-block;margin-right:6px;
+  background:var(--border)}
+.legend i[data-tone=ok]{background:var(--ok)}
+.legend i[data-tone=warn]{background:var(--warn)}
+.legend i[data-tone=danger]{background:var(--danger)}
+.legend i[data-tone=live]{background:var(--live)}
+.legend b{color:var(--text);font-weight:500;font-family:var(--mono);margin-right:4px}
+
+/* an inline meter, for a magnitude that belongs beside its own number */
+.meter{
+  display:block;height:4px;border-radius:var(--r-pill);
+  background:var(--surface-2);margin-top:5px;min-width:40px;
+}
+.meter i{
+  display:block;height:100%;border-radius:var(--r-pill);
+  background:var(--live);opacity:.8;
+}
+.meter[data-tone=warn] i{background:var(--warn)}
+
+/* the affinity matrix - task against task, shaded by shared files */
+.matrix{
+  display:grid;gap:2px;margin-top:var(--s-3);
+  font-family:var(--mono);font-size:var(--f-1);
+}
+.matrix div{
+  display:flex;align-items:center;justify-content:center;min-height:26px;
+  border-radius:var(--r-sm);background:var(--surface-2);color:var(--muted);
+}
+.matrix .hd{background:transparent;color:var(--muted);font-weight:600}
+.matrix .self{background:transparent;color:var(--border)}
+.matrix [data-level="1"]{background:rgba(227,160,8,.16);color:var(--text)}
+.matrix [data-level="2"]{background:rgba(227,160,8,.32);color:var(--text)}
+.matrix [data-level="3"]{background:rgba(240,83,61,.34);color:var(--text)}
+
+/* a list of named findings - failed checks, identical scopes */
+.checks{list-style:none;margin:var(--s-2) 0 0;padding:0;display:grid;gap:7px}
+.checks li{
+  display:grid;grid-template-columns:auto minmax(0,1fr);gap:var(--s-2);
+  align-items:start;font-size:var(--f-2);line-height:1.45;
+}
+.checks .mk{font-family:var(--mono);color:var(--danger)}
+.checks[data-tone=ok] .mk{color:var(--ok)}
+.checks[data-tone=warn] .mk{color:var(--warn)}
+
+/* one line that states a condition and its tone */
+.status{
+  display:flex;align-items:center;gap:var(--s-2);
+  font-size:var(--f-2);margin-top:var(--s-2);
+}
+.status i{width:8px;height:8px;border-radius:50%;flex:none;background:var(--muted)}
+.status[data-tone=ok] i{background:var(--ok)}
+.status[data-tone=warn] i{background:var(--warn)}
+.status[data-tone=danger] i{background:var(--danger)}
+.status b{font-weight:600}
+"""
+
 ICONS = {
     "check": "M20 6 9 17l-5-5",
     "shield": "M12 3l7 3v6c0 4.5-3 7.7-7 9-4-1.3-7-4.5-7-9V6z",
@@ -265,7 +371,7 @@ ICONS = {
 
 def page_css():
     """The complete stylesheet both renderers start from."""
-    return TOKENS + BASE_CSS
+    return TOKENS + BASE_CSS + PANELS_CSS
 
 
 def journey_css():

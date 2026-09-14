@@ -142,6 +142,10 @@ footer{
   font-size:var(--f-1);color:var(--muted);flex-wrap:wrap}
 .tl-labels b{color:var(--text);font-weight:500;font-family:var(--mono)}
 
+/* the intelligence deck sits under the spine, in the spine's column */
+.intel-wrap{grid-column:1;min-width:0;margin-top:var(--s-6)}
+.intel-wrap[data-replay=true] .intel{opacity:.4}
+
 /* replay transport */
 .transport{display:flex;align-items:center;gap:var(--s-2);margin-top:var(--s-4);
   flex-wrap:wrap}
@@ -160,6 +164,7 @@ footer{
        padding:var(--s-5) var(--gutter) var(--s-6)}
   .rail{position:static;order:2}
   .rail ol{max-height:300px}
+  .intel-wrap{grid-column:auto;order:1;margin-top:0}
 }
 @media (max-width:720px){
   .top{grid-template-columns:minmax(0,1fr) auto;
@@ -425,12 +430,358 @@ function renderHeader() {
       mode === 'replay' ? 'replay' : (mode === 'live' ? 'live' : 'recorded run'));
 }
 
+/* -- run intelligence ------------------------------------------------------
+   Six panels over the branches of the model the spine has no room for:
+   twin.affinity, arena, governance, timeline and resources. Every value is
+   read straight off the model. The only arithmetic here is presentational -
+   a bar width, a shading level - never a fact, so these panels cannot tell a
+   different story from the journey above them. */
+
+function esc(v) {
+  return String(v === null || v === undefined ? '' : v)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+function panel(title, why, body, opts) {
+  const o = opts || {};
+  return '<section class="panel' + (o.wide ? ' panel--wide' : '') + '">' +
+    '<h3><span>' + esc(title) + '</span>' + (o.pill || '') + '</h3>' +
+    (why ? '<p class="why">' + esc(why) + '</p>' : '') + body + '</section>';
+}
+function slots(rows) {
+  return '<div class="slots">' + rows.map(function (r) {
+    return '<div class="slot"><div class="k">' + esc(r[0]) + '</div>' +
+      '<div class="v mono"' + (r[2] ? ' title="' + esc(r[2]) + '"' : '') +
+      '>' + slotValue(r[1]) + '</div></div>';
+  }).join('') + '</div>';
+}
+function count(v) {
+  return (v === null || v === undefined) ? null : Number(v).toLocaleString();
+}
+function pill(text, tone) {
+  return '<span class="pill" data-tone="' + tone + '">' + esc(text) + '</span>';
+}
+function meter(share, tone) {
+  return '<span class="meter"' + (tone ? ' data-tone="' + tone + '"' : '') +
+    '><i style="width:' + Math.max(2, Math.round(share * 100)) + '%"></i></span>';
+}
+
+/* 1 - task affinity: the cost of the plan's shape, as a task x task matrix */
+function panelAffinity() {
+  const a = (M.twin && M.twin.affinity) || {};
+  const pairs = a.overlapping_pairs || [];
+  const groups = a.identical_scopes || [];
+  const measured = pairs.length > 0 || groups.length > 0 ||
+                   a.task_pairs !== undefined;
+
+  const ids = [];
+  pairs.forEach(function (p) {
+    (p.tasks || []).forEach(function (t) {
+      if (ids.indexOf(t) < 0) ids.push(t);
+    });
+  });
+  groups.forEach(function (g) {
+    g.forEach(function (t) { if (ids.indexOf(t) < 0) ids.push(t); });
+  });
+  ids.sort();
+
+  const sharedBy = {}, identical = {};
+  pairs.forEach(function (p) {
+    sharedBy[p.tasks[0] + '|' + p.tasks[1]] = (p.files || []).length;
+  });
+  groups.forEach(function (g) {
+    for (let i = 0; i < g.length; i++) {
+      for (let j = i + 1; j < g.length; j++) identical[g[i] + '|' + g[j]] = true;
+    }
+  });
+  const key = function (x, y) { return x < y ? x + '|' + y : y + '|' + x; };
+
+  const ratio = (a.overlap_ratio === null || a.overlap_ratio === undefined)
+    ? null : Math.round(a.overlap_ratio * 100) + '%';
+  let body = slots([
+    ['Overlap', ratio, 'share of task pairs that share at least one file'],
+    ['Task pairs', count(a.task_pairs)],
+    ['Identical scopes', measured ? groups.length : null]
+  ]);
+
+  if (ids.length > 1) {
+    const cols = 'auto repeat(' + ids.length + ',minmax(26px,1fr))';
+    let cells = '<div class="hd"></div>' +
+      ids.map(function (i) { return '<div class="hd">' + esc(i) + '</div>'; }).join('');
+    ids.forEach(function (row) {
+      cells += '<div class="hd">' + esc(row) + '</div>';
+      ids.forEach(function (col) {
+        if (row === col) { cells += '<div class="self">/</div>'; return; }
+        const k = key(row, col);
+        const n = sharedBy[k] || 0;
+        const level = identical[k] ? 3 : (n >= 2 ? 2 : (n === 1 ? 1 : 0));
+        const title = n
+          ? row + ' and ' + col + ' share ' + n + ' file' + (n === 1 ? '' : 's') +
+            (identical[k] ? ' - identical scopes' : '')
+          : row + ' and ' + col + ' share no files';
+        cells += '<div data-level="' + level + '" title="' + esc(title) + '">' +
+          (n || '.') + '</div>';
+      });
+    });
+    body += '<div class="matrix" style="grid-template-columns:' + cols + '">' +
+      cells + '</div>';
+
+    /* task_pairs is n(n-1)/2, so it names how many tasks the plan had. A task
+       that overlaps nothing never appears in a pair and cannot be drawn here,
+       so say how many are missing rather than imply the matrix is all of them. */
+    const total = (1 + Math.sqrt(1 + 8 * (a.task_pairs || 0))) / 2;
+    const absent = Number.isInteger(total) ? total - ids.length : 0;
+    if (absent > 0) {
+      body += '<p class="why">' + absent + ' task' + (absent === 1 ? '' : 's') +
+        ' share no files with any other and are not drawn.</p>';
+    }
+  }
+  if (groups.length) {
+    body += '<ul class="checks">' + groups.map(function (g) {
+      return '<li><span class="mk">!</span><span>' + esc(g.join(' and ')) +
+        ' have the same allowed-files list - usually one task written twice.' +
+        '</span></li>';
+    }).join('') + '</ul>';
+  }
+  const tone = groups.length ? 'failed' : (pairs.length ? 'blocked' : 'complete');
+  const label = groups.length ? 'identical scopes'
+                              : (pairs.length ? 'overlapping' : 'disjoint');
+  return panel('Task affinity',
+    'Two tasks sharing a mutable file are two developer contexts reading it ' +
+    'cold. Measured, never enforced.',
+    body, { pill: measured ? pill(label, tone) : '' });
+}
+
+/* 2 - the spec score, split into the half measured and the half judged */
+function panelLint() {
+  const a = M.arena || {};
+  const measured = a.measured_score, max = a.measured_max;
+  const failed = a.failed_checks || [];
+  let body = slots([
+    ['Spec score', (a.spec_score === null || a.spec_score === undefined)
+      ? null : a.spec_score + '/10'],
+    ['Measured', (measured === null || measured === undefined ||
+      max === null || max === undefined) ? null : measured + '/' + max,
+      'decided mechanically by cf_lint.py'],
+    ['Judged', count(a.judged_points), 'awarded by the Judge']
+  ]);
+
+  if (measured !== null && measured !== undefined && max) {
+    const judged = a.judged_points || 0;
+    const rest = Math.max(0, 10 - measured - judged);
+    body += '<div class="bar">' +
+      '<span data-tone="ok" style="flex:' + measured + '"></span>' +
+      '<span data-tone="live" style="flex:' + judged + '"></span>' +
+      (rest ? '<span style="flex:' + rest + '"></span>' : '') + '</div>' +
+      '<div class="legend">' +
+      '<span><i data-tone="ok"></i><b>' + measured + '</b>measured</span>' +
+      '<span><i data-tone="live"></i><b>' + judged + '</b>judged</span>' +
+      (rest ? '<span><i></i><b>' + rest + '</b>not awarded</span>' : '') +
+      '</div>';
+  }
+  if (failed.length) {
+    body += '<ul class="checks">' + failed.map(function (c) {
+      return '<li><span class="mk">x</span><span>' + esc(c) + '</span></li>';
+    }).join('') + '</ul>';
+  } else if (max) {
+    body += '<ul class="checks" data-tone="ok"><li><span class="mk">+</span>' +
+      '<span>All ' + max + ' measured checks passed.</span></li></ul>';
+  }
+  if (a.traceability) {
+    const ok = a.traceability === 'pass';
+    body += '<div class="status" data-tone="' + (ok ? 'ok' : 'warn') +
+      '"><i></i><span>Traceability <b>' + esc(a.traceability) +
+      '</b></span></div>';
+  }
+  return panel('Spec lint', 'Six of the ten points are decided by a script. ' +
+    'The Judge may not award one of them.', body,
+    { pill: failed.length ? pill(failed.length + ' failed', 'failed') : '' });
+}
+
+/* 3 - every gate decision, and which actor it was made against */
+function panelGate() {
+  const g = M.governance || {};
+  const seen = (g.events || []).length > 0;
+  const allowed = g.allowed || 0, denied = g.denied || 0;
+  const grants = g.grants || 0, hatch = g.escape_hatch || 0;
+  const total = allowed + denied + grants + hatch;
+
+  let body = slots([
+    ['Allowed', seen ? count(allowed) : null],
+    ['Denied', seen ? count(denied) : null],
+    ['Grants', seen ? count(grants) : null],
+    ['Escape hatch', seen ? count(hatch) : null,
+     'edits outside a run - permitted, but logged']
+  ]);
+  if (total) {
+    body += '<div class="bar">' +
+      '<span data-tone="ok" style="flex:' + allowed + '"></span>' +
+      '<span data-tone="danger" style="flex:' + denied + '"></span>' +
+      '<span data-tone="warn" style="flex:' + (grants + hatch) + '"></span>' +
+      '</div><div class="legend">' +
+      '<span><i data-tone="ok"></i><b>' + allowed + '</b>allowed</span>' +
+      '<span><i data-tone="danger"></i><b>' + denied + '</b>denied</span>' +
+      '<span><i data-tone="warn"></i><b>' + (grants + hatch) +
+      '</b>exceptions</span></div>';
+  }
+
+  /* Where the gate actually bound. The hook logs itself as the actor on every
+     decision, so grouping by actor collapses the whole run into one row - the
+     stage is what names who was acting. QA reaching for src/ is the design
+     working; a developer doing it means the task was cut wrong. */
+  const byStage = {};
+  (g.events || []).forEach(function (e) {
+    const where = e.stage || 'idle';
+    const row = byStage[where] ||
+                (byStage[where] = { denied: 0, other: 0, actors: {} });
+    if (e.event === 'BLOCKED') row.denied++; else row.other++;
+    row.actors[(e.actor || 'system').split('(')[0]] = true;
+  });
+  const stages = Object.keys(byStage).sort(function (x, y) {
+    return byStage[y].denied - byStage[x].denied;
+  });
+  if (stages.length) {
+    body += '<div class="scroller"><table><thead><tr><th>Stage</th>' +
+      '<th>Denied</th><th>Other</th></tr></thead><tbody>' +
+      stages.map(function (where) {
+        const row = byStage[where];
+        return '<tr title="' + esc(Object.keys(row.actors).sort().join(', ')) +
+          '"><td><code>' + esc(where) + '</code></td><td class="mono">' +
+          row.denied + '</td><td class="mono">' + row.other + '</td></tr>';
+      }).join('') + '</tbody></table></div>';
+  }
+  return panel('Gate decisions',
+    'Every write the hook judged, and the stage it was judged in.', body,
+    { pill: seen ? pill(denied + ' denied', denied ? 'failed' : 'complete') : '' });
+}
+
+/* 4 - whether the referee itself stayed up */
+function panelGateHealth() {
+  const g = M.governance || {};
+  const errors = g.gate_errors;
+  const seen = (g.events || []).length > 0 || errors !== undefined;
+  const failed = (errors || 0) > 0;
+
+  let body = slots([
+    ['Gate errors', seen ? count(errors || 0) : null,
+     'the hook could not judge, and denied rather than shrugging'],
+    ['Escape hatch', seen ? count(g.escape_hatch || 0) : null]
+  ]);
+  body += '<div class="status" data-tone="' + (failed ? 'danger' : 'ok') +
+    '"><i></i><span>' + (failed
+      ? 'The referee failed <b>' + errors + '</b> time' +
+        (errors === 1 ? '' : 's') +
+        ' and denied rather than allowing an unevaluated write.'
+      : 'The referee judged every call it was given.') + '</span></div>';
+
+  const rows = (g.events || []).filter(function (e) {
+    return e.event === 'GATE_ERROR';
+  });
+  if (rows.length) {
+    body += '<ul class="checks">' + rows.map(function (e) {
+      return '<li><span class="mk">!</span><span class="mono">' +
+        esc(e.detail || e.title) + '</span></li>';
+    }).join('') + '</ul>';
+  }
+  return panel('Gate reliability',
+    'A gate that cannot judge denies and logs GATE_ERROR. Silence here is ' +
+    'the good outcome.', body,
+    { pill: seen ? pill(failed ? 'degraded' : 'healthy',
+                        failed ? 'failed' : 'complete') : '' });
+}
+
+/* 5, 6, 8 - the stage profile: one row of measured facts per stage */
+function panelStages() {
+  const t = M.timeline || {};
+  const spans = t.spans || [];
+  if (!spans.length) {
+    return panel('Stage profile', 'Durations from the audit trail; turns and ' +
+      'tokens from transcript snapshots.',
+      '<p class="why">No stage transition has been recorded yet.</p>',
+      { wide: true });
+  }
+  const maxTurns = Math.max.apply(null, spans.map(function (s) {
+    return s.turns || 0; })) || 1;
+  const maxTokens = Math.max.apply(null, spans.map(function (s) {
+    return s.tokens || 0; })) || 1;
+  const rows = spans.map(function (s) {
+    return '<tr><td><code>' + esc(s.stage) + '</code></td>' +
+      '<td class="mono">' + clock(s.seconds) + '</td>' +
+      '<td class="mono">' + slotValue((s.share === null || s.share === undefined)
+        ? null : s.share + '%') + '</td>' +
+      '<td class="mono">' + (s.visits || 1) + '</td>' +
+      '<td class="mono">' + slotValue(count(s.turns)) +
+        (s.turns ? meter(s.turns / maxTurns) : '') + '</td>' +
+      '<td class="mono">' + slotValue(count(s.tokens)) +
+        (s.tokens ? meter(s.tokens / maxTokens, 'warn') : '') + '</td></tr>';
+  }).join('');
+  const body = '<div class="scroller"><table><thead><tr><th>Stage</th>' +
+    '<th>Duration</th><th>Share</th><th>Visits</th><th>Turns</th>' +
+    '<th>Tokens</th></tr></thead><tbody>' + rows + '</tbody></table></div>' +
+    (t.turns_measured ? '' : '<p class="why">Turns and tokens stay unmeasured ' +
+      'until the Stop hook has written two usage snapshots.</p>');
+  return panel('Stage profile',
+    'Durations from the audit trail timestamps; turns and tokens from the ' +
+    'harness transcript. Nothing in this table was reported by a model.',
+    body, { wide: true,
+            pill: pill(clock(t.total_seconds) + ' total', 'complete') });
+}
+
+/* 7 - what the run cost, per model */
+function panelResources() {
+  const r = M.resources || {};
+  const models = r.models || [];
+  let body = slots([
+    ['Billed', r.measured ? count(r.billed) : null, 'input + output tokens'],
+    ['Messages', r.measured ? count(r.messages) : null],
+    ['From cache', (r.cache_share === null || r.cache_share === undefined)
+      ? null : r.cache_share + '%',
+     'share of prompt tokens served from cache - the only cache claim the ' +
+     'transcript supports']
+  ]);
+  if (models.length) {
+    body += '<div class="scroller"><table><thead><tr><th>Model</th>' +
+      '<th>Msgs</th><th>In</th><th>Out</th><th>Cached</th></tr></thead>' +
+      '<tbody>' + models.map(function (m) {
+        return '<tr><td><code>' + esc(m.model) + '</code></td>' +
+          '<td class="mono">' + count(m.messages) + '</td>' +
+          '<td class="mono">' + count(m.input) + '</td>' +
+          '<td class="mono">' + count(m.output) + '</td>' +
+          '<td class="mono">' + count(m.cache_read) + '</td></tr>';
+      }).join('') + '</tbody></table></div>';
+  }
+  return panel('Resource usage',
+    'Summed from the harness transcript by the Stop hook, never estimated.',
+    body, { pill: r.measured ? pill(models.length + ' model' +
+      (models.length === 1 ? '' : 's'), 'complete') : '' });
+}
+
+function renderIntel() {
+  const deck = $('intel');
+  const html = panelAffinity() + panelLint() + panelGate() + panelGateHealth() +
+               panelStages() + panelResources();
+  if (deck.innerHTML !== html) deck.innerHTML = html;
+
+  /* Replay walks the storyboard frames, and only those. These panels are
+     whole-run figures, so during replay they would show the end of a story the
+     spine has not reached - exactly the leak the frames exist to prevent. Dim
+     them and say so, rather than letting them read as the moment on screen. */
+  const wrap = $('intel-wrap');
+  const replaying = at !== null;
+  wrap.dataset.replay = String(replaying);
+  txt($('intel-note'), replaying
+    ? 'Final run figures - not part of the replay.'
+    : 'Derived in cf_events.py. The deck renders those figures; it never ' +
+      'recomputes one.');
+}
+
 function renderAll() {
   const upto = at !== null ? frames[at].seq : Infinity;
   renderHeader();
   renderSpine();
   renderRail(events.filter(e => e.seq <= upto));
   renderFoot();
+  renderIntel();
   if (following) followActive();
 }
 
@@ -527,8 +878,17 @@ window.addEventListener('keydown', e => {
 });
 
 /* ── live: a stream when the server offers one, polling when it does not ── */
+/* The deck reads branches of the model the spine does not. A delta that
+   refreshed only the storyboard would leave every panel frozen at the figures
+   the page was loaded with, which is worse than not drawing them at all. */
+const DECK_BRANCHES = ['governance', 'timeline', 'resources', 'twin', 'arena',
+                       'graph'];
+
 function ingest(next) {
   if (next.storyboard) M.storyboard = next.storyboard;
+  for (const branch of DECK_BRANCHES) {
+    if (next[branch]) M[branch] = next[branch];
+  }
   if (next.events && next.events.length) {
     events = events.concat(next.events);
     M.events = events;
@@ -618,6 +978,14 @@ PAGE = ("""<!doctype html>
     <p class="empty" id="rail-empty">Nothing yet. Every gate decision lands
       here the moment it is made.</p>
   </aside>
+  <section class="intel-wrap" id="intel-wrap">
+    <div class="intel-head">
+      <h2 class="eyebrow">Run intelligence</h2>
+      <p class="intel-note" id="intel-note">Derived in cf_events.py. The deck
+        renders those figures; it never recomputes one.</p>
+    </div>
+    <div class="intel" id="intel"></div>
+  </section>
 </main>
 
 <button class="ghost follow" id="follow" hidden>Jump to live</button>

@@ -259,21 +259,6 @@ def tasks_table(state):
                           "no tasks yet"))
 
 
-def timings_table(entries):
-    """Durations derived from the audit trail, not self-reported by an agent."""
-    rows = []
-    total = 0
-    for stage, seconds, visits in common.stage_timings(entries):
-        total += seconds
-        rows.append("<tr><td>%s</td><td><code>%ss</code></td><td>%s</td></tr>"
-                    % (esc(stage), esc(seconds), esc(visits)))
-    if rows:
-        rows.append("<tr><th>total</th><th><code>%ss</code></th><th></th></tr>"
-                    % esc(total))
-    return scroller(table(["Stage", "Measured time", "Visits"], rows,
-                          "no stage transitions recorded yet"))
-
-
 def usage_table(state):
     """Real token counts, summed from the harness transcript by cf_state.py."""
     usage = state.get("usage") or {}
@@ -355,7 +340,319 @@ def audit_table(entries):
                     "nothing has happened yet"))
 
 
+# -- run intelligence -------------------------------------------------------
+# The same deck the live storyboard draws, in the past tense. Both read the
+# same branches of the same model and import the same rules from cf_ui, so the
+# two pages cannot drift into disagreeing about a measured figure.
+
+
+def slot(label, v, hint=None):
+    """One labelled measurement: sans label, mono value beneath it."""
+    return ('<div class="slot"><div class="k">%s</div>'
+            '<div class="v mono"%s>%s</div></div>'
+            % (esc(label),
+               ' title="%s"' % esc(hint) if hint else "",
+               value(v)))
+
+
+def tone_pill(text, tone):
+    return '<span class="pill" data-tone="%s">%s</span>' % (tone, esc(text))
+
+
+def panel(title, why, body, pill=None):
+    return ('<section class="panel"><h3><span>%s</span>%s</h3>'
+            '<p class="why">%s</p>%s</section>'
+            % (esc(title), pill or "", esc(why), body))
+
+
+def affinity_panel(twin):
+    """The plan's shape, drawn as a task-by-task overlap matrix."""
+    affinity = twin.get("affinity") or {}
+    pairs = affinity.get("overlapping_pairs") or []
+    groups = affinity.get("identical_scopes") or []
+    measured = bool(pairs or groups or affinity.get("task_pairs") is not None)
+
+    ids = []
+    for row in pairs:
+        for task in row.get("tasks") or []:
+            if task not in ids:
+                ids.append(task)
+    for group in groups:
+        for task in group:
+            if task not in ids:
+                ids.append(task)
+    ids.sort()
+
+    shared, identical = {}, set()
+    for row in pairs:
+        key = tuple(sorted(row["tasks"][:2]))
+        shared[key] = len(row.get("files") or [])
+    for group in groups:
+        for i, left in enumerate(group):
+            for right in group[i + 1:]:
+                identical.add(tuple(sorted((left, right))))
+
+    ratio = affinity.get("overlap_ratio")
+    body = ('<div class="slots">%s%s%s</div>'
+            % (slot("Overlap",
+                    "%d%%" % round(ratio * 100) if ratio is not None else None,
+                    "share of task pairs that share at least one file"),
+               slot("Task pairs", affinity.get("task_pairs")),
+               slot("Identical scopes", len(groups) if measured else None)))
+
+    if len(ids) > 1:
+        cells = ['<div class="hd"></div>']
+        cells += ['<div class="hd">%s</div>' % esc(i) for i in ids]
+        for left in ids:
+            cells.append('<div class="hd">%s</div>' % esc(left))
+            for right in ids:
+                if left == right:
+                    cells.append('<div class="self">/</div>')
+                    continue
+                key = tuple(sorted((left, right)))
+                n = shared.get(key, 0)
+                level = 3 if key in identical else (2 if n >= 2 else (1 if n else 0))
+                if n:
+                    hint = ("%s and %s share %d file%s%s"
+                            % (left, right, n, "" if n == 1 else "s",
+                               " - identical scopes" if key in identical else ""))
+                else:
+                    hint = "%s and %s share no files" % (left, right)
+                cells.append('<div data-level="%d" title="%s">%s</div>'
+                             % (level, esc(hint), n or "."))
+        body += ('<div class="matrix" style="grid-template-columns:'
+                 'auto repeat(%d,minmax(26px,1fr))">%s</div>'
+                 % (len(ids), "".join(cells)))
+
+        # task_pairs is n(n-1)/2, so it names the plan's task count. A task that
+        # overlaps nothing never appears in a pair and cannot be drawn here, so
+        # say how many are missing rather than imply the matrix is all of them.
+        total = (1 + (1 + 8 * (affinity.get("task_pairs") or 0)) ** 0.5) / 2
+        absent = int(round(total)) - len(ids) if total == int(total) else 0
+        if absent > 0:
+            body += ('<p class="why">%d task%s share no files with any other '
+                     'and are not drawn.</p>'
+                     % (absent, "" if absent == 1 else "s"))
+
+    if groups:
+        body += ('<ul class="checks">%s</ul>'
+                 % "".join('<li><span class="mk">!</span><span>%s have the same '
+                           'allowed-files list - usually one task written '
+                           'twice.</span></li>' % esc(" and ".join(g))
+                           for g in groups))
+
+    label = "identical scopes" if groups else ("overlapping" if pairs else "disjoint")
+    tone = "failed" if groups else ("blocked" if pairs else "complete")
+    return panel("Task affinity",
+                 "Two tasks sharing a mutable file are two developer contexts "
+                 "reading it cold. Measured, never enforced.",
+                 body, tone_pill(label, tone) if measured else None)
+
+
+def lint_panel(arena):
+    """The spec score, split into the half measured and the half judged."""
+    measured = arena.get("measured_score")
+    maximum = arena.get("measured_max")
+    judged = arena.get("judged_points") or 0
+    failed = arena.get("failed_checks") or []
+    score = arena.get("spec_score")
+
+    body = ('<div class="slots">%s%s%s</div>'
+            % (slot("Spec score", "%s/10" % score if score is not None else None),
+               slot("Measured",
+                    "%s/%s" % (measured, maximum)
+                    if measured is not None and maximum else None,
+                    "decided mechanically by cf_lint.py"),
+               slot("Judged", arena.get("judged_points"), "awarded by the Judge")))
+
+    if measured is not None and maximum:
+        rest = max(0, 10 - measured - judged)
+        body += ('<div class="bar">'
+                 '<span data-tone="ok" style="flex:%d"></span>'
+                 '<span data-tone="live" style="flex:%d"></span>%s</div>'
+                 '<div class="legend">'
+                 '<span><i data-tone="ok"></i><b>%d</b>measured</span>'
+                 '<span><i data-tone="live"></i><b>%d</b>judged</span>%s</div>'
+                 % (measured, judged,
+                    '<span style="flex:%d"></span>' % rest if rest else "",
+                    measured, judged,
+                    '<span><i></i><b>%d</b>not awarded</span>' % rest if rest else ""))
+
+    if failed:
+        body += ('<ul class="checks">%s</ul>'
+                 % "".join('<li><span class="mk">x</span><span>%s</span></li>'
+                           % esc(c) for c in failed))
+    elif maximum:
+        body += ('<ul class="checks" data-tone="ok"><li><span class="mk">+</span>'
+                 '<span>All %s measured checks passed.</span></li></ul>' % maximum)
+
+    traceability = arena.get("traceability")
+    if traceability:
+        body += ('<div class="status" data-tone="%s"><i></i>'
+                 '<span>Traceability <b>%s</b></span></div>'
+                 % ("ok" if traceability == "pass" else "warn", esc(traceability)))
+
+    return panel("Spec lint",
+                 "Six of the ten points are decided by a script. The Judge may "
+                 "not award one of them.", body,
+                 tone_pill("%d failed" % len(failed), "failed") if failed else None)
+
+
+def gate_panel(gov):
+    """Every gate decision, and the actor it was made against."""
+    seen = bool(gov.get("events"))
+    allowed = gov.get("allowed") or 0
+    denied = gov.get("denied") or 0
+    grants = gov.get("grants") or 0
+    hatch = gov.get("escape_hatch") or 0
+
+    body = ('<div class="slots">%s%s%s%s</div>'
+            % (slot("Allowed", allowed if seen else None),
+               slot("Denied", denied if seen else None),
+               slot("Grants", grants if seen else None),
+               slot("Escape hatch", hatch if seen else None,
+                    "edits outside a run - permitted, but logged")))
+
+    if allowed + denied + grants + hatch:
+        body += ('<div class="bar">'
+                 '<span data-tone="ok" style="flex:%d"></span>'
+                 '<span data-tone="danger" style="flex:%d"></span>'
+                 '<span data-tone="warn" style="flex:%d"></span></div>'
+                 '<div class="legend">'
+                 '<span><i data-tone="ok"></i><b>%d</b>allowed</span>'
+                 '<span><i data-tone="danger"></i><b>%d</b>denied</span>'
+                 '<span><i data-tone="warn"></i><b>%d</b>exceptions</span></div>'
+                 % (allowed, denied, grants + hatch,
+                    allowed, denied, grants + hatch))
+
+    # Where the gate bound. The hook logs itself as the actor on every decision,
+    # so grouping by actor collapses the run into one row - the stage names who
+    # was acting. QA reaching for src/ is the design working; a developer doing
+    # it means the task was cut wrong.
+    by_stage = {}
+    for event in gov.get("events") or []:
+        where = event.get("stage") or "idle"
+        row = by_stage.setdefault(where, {"denied": 0, "other": 0, "actors": set()})
+        row["denied" if event.get("event") == "BLOCKED" else "other"] += 1
+        row["actors"].add((event.get("actor") or "system").split("(")[0])
+    if by_stage:
+        order = sorted(by_stage, key=lambda s: (-by_stage[s]["denied"], s))
+        rows = ['<tr title="%s"><td><code>%s</code></td><td><code>%d</code></td>'
+                "<td><code>%d</code></td></tr>"
+                % (esc(", ".join(sorted(by_stage[where]["actors"]))), esc(where),
+                   by_stage[where]["denied"], by_stage[where]["other"])
+                for where in order]
+        body += scroller(table(["Stage", "Denied", "Other"], rows))
+
+    return panel("Gate decisions",
+                 "Every write the hook judged, and the stage it was judged in.",
+                 body,
+                 tone_pill("%d denied" % denied,
+                           "failed" if denied else "complete") if seen else None)
+
+
+def gate_health_panel(gov):
+    """Whether the referee itself stayed up."""
+    errors = gov.get("gate_errors")
+    seen = bool(gov.get("events")) or errors is not None
+    failed = bool(errors)
+
+    body = ('<div class="slots">%s%s</div>'
+            % (slot("Gate errors", (errors or 0) if seen else None,
+                    "the hook could not judge, and denied rather than shrugging"),
+               slot("Escape hatch",
+                    (gov.get("escape_hatch") or 0) if seen else None)))
+    body += ('<div class="status" data-tone="%s"><i></i><span>%s</span></div>'
+             % ("danger" if failed else "ok",
+                ("The referee failed <b>%d</b> time%s and denied rather than "
+                 "allowing an unevaluated write."
+                 % (errors, "" if errors == 1 else "s"))
+                if failed else "The referee judged every call it was given."))
+
+    rows = [e for e in (gov.get("events") or []) if e.get("event") == "GATE_ERROR"]
+    if rows:
+        body += ('<ul class="checks">%s</ul>'
+                 % "".join('<li><span class="mk">!</span>'
+                           '<span class="mono">%s</span></li>'
+                           % esc(e.get("detail") or e.get("title"))
+                           for e in rows))
+
+    return panel("Gate reliability",
+                 "A gate that cannot judge denies and logs GATE_ERROR. Silence "
+                 "here is the good outcome.", body,
+                 tone_pill("degraded" if failed else "healthy",
+                           "failed" if failed else "complete") if seen else None)
+
+
+def intel_deck(twin, arena, gov):
+    """The four panels that have no table of their own elsewhere."""
+    return ('<div class="intel">%s%s%s%s</div>'
+            % (affinity_panel(twin), lint_panel(arena),
+               gate_panel(gov), gate_health_panel(gov)))
+
+
+def meter(share, tone=None):
+    """A magnitude drawn beside its own number, never instead of it."""
+    return ('<span class="meter"%s><i style="width:%d%%"></i></span>'
+            % (' data-tone="%s"' % tone if tone else "",
+               max(2, int(round(share * 100)))))
+
+
+def stage_profile_table(timeline):
+    """Stage durations, and the turns and tokens spent inside each one.
+
+    Supersedes the duration-only table: the audit trail gives the seconds and
+    the visits, the transcript snapshots give the turns and the tokens, and a
+    stage is the one row where all four belong together.
+    """
+    spans = timeline.get("spans") or []
+    if not spans:
+        return scroller(table([], [], "no stage transitions recorded yet"))
+    top_turns = max([s.get("turns") or 0 for s in spans]) or 1
+    top_tokens = max([s.get("tokens") or 0 for s in spans]) or 1
+    rows, total = [], 0
+    for span in spans:
+        total += span["seconds"]
+        turns, tokens = span.get("turns"), span.get("tokens")
+        rows.append(
+            "<tr><td>%s</td><td><code>%ss</code></td><td>%s</td><td>%s</td>"
+            "<td>%s%s</td><td>%s%s</td></tr>"
+            % (esc(span["stage"]), esc(span["seconds"]),
+               value("%s%%" % span["share"] if span.get("share") is not None else None),
+               esc(span.get("visits") or 1),
+               value("{:,}".format(turns) if turns else None),
+               meter(turns / float(top_turns)) if turns else "",
+               value("{:,}".format(tokens) if tokens else None),
+               meter(tokens / float(top_tokens), "warn") if tokens else ""))
+    rows.append("<tr><th>total</th><th><code>%ss</code></th><th></th><th></th>"
+                "<th></th><th></th></tr>" % esc(total))
+    out = scroller(table(["Stage", "Measured time", "Share", "Visits", "Turns",
+                          "Tokens"], rows))
+    if not timeline.get("turns_measured"):
+        out += ('<p class="note">Turns and tokens stay unmeasured until the Stop '
+                'hook has written two usage snapshots.</p>')
+    return out
+
+
+def resource_summary(resources):
+    """What the run cost, above the per-model table that details it."""
+    share = resources.get("cache_share")
+    measured = resources.get("measured")
+    return ('<div class="slots">%s%s%s</div>'
+            % (slot("Billed",
+                    "{:,}".format(resources["billed"]) if measured else None,
+                    "input + output tokens"),
+               slot("Messages",
+                    "{:,}".format(resources["messages"]) if measured else None),
+               slot("From cache", "%s%%" % share if share is not None else None,
+                    "share of prompt tokens served from cache - the only cache "
+                    "claim the transcript supports")))
+
+
 def render(state, entries):
+    # One model call rather than five: each deck panel reads a different branch
+    # of the same derivation, and cf_events reloads per reader.
+    derived = cf_events.model()
     blocked = sum(1 for e in entries if e.get("event") == "BLOCKED")
     billed = sum(u.get("input", 0) + u.get("output", 0)
                  for u in (state.get("usage") or {}).values())
@@ -395,12 +692,19 @@ def render(state, entries):
         block("Approved commands",
               "The only strings QA is authorised to execute.",
               commands_table(state)),
-        block("Stage durations",
-              "Measured from the audit trail's own timestamps.",
-              timings_table(entries)),
+        block("Run intelligence",
+              "Derived in cf_events.py during the run - the same figures the "
+              "live storyboard draws, in the past tense.",
+              intel_deck(derived.get("twin") or {}, derived.get("arena") or {},
+                         derived.get("governance") or {})),
+        block("Stage profile",
+              "Durations from the audit trail's own timestamps; turns and "
+              "tokens from the harness transcript.",
+              stage_profile_table(derived.get("timeline") or {})),
         block("Token usage",
               "Summed from the harness transcript, not self-reported.",
-              usage_table(state)),
+              resource_summary(derived.get("resources") or {})
+              + usage_table(state)),
         block("Audit trail",
               "Every gate decision, newest first. %d entries." % len(entries),
               audit_table(entries)),
