@@ -1371,6 +1371,20 @@ def main():
         args.fn(args)
         return
 
+    # Only these may bring .crunchflow/ into being. Every other command acts on
+    # state that already exists, and the makedirs below is here for the lock
+    # file, not for them - so without this guard, merely invoking one created a
+    # state directory in a repository that never opted in. That is not
+    # hypothetical: `usage --from-hook` is a Stop hook, so it runs at the end of
+    # every turn in every project the plugin is enabled for, and its no-state
+    # path returns silently - silently, but one directory later. Bail before the
+    # lock instead and let each command's own no-state path run: with no
+    # directory there is no state file, hence nothing for the lock to serialise.
+    creates_state = ("init", "govern", "config")
+    if args.cmd not in creates_state and not os.path.isdir(state_dir()):
+        args.fn(args)
+        return
+
     os.makedirs(state_dir(), exist_ok=True)
     lock = lock_path()
     if not acquire_lock(lock):

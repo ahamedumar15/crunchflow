@@ -29,9 +29,10 @@ TAMPERED_SPEC = SPEC_BODY.replace("something measurable",
                                   "whatever the code happens to do")
 
 
-def cf(cwd, *args, check=True):
+def cf(cwd, *args, check=True, stdin=None):
     r = subprocess.run([sys.executable, CF] + list(args),
-                       cwd=cwd, capture_output=True, text=True)
+                       cwd=cwd, capture_output=True, text=True,
+                       input=stdin if stdin is not None else "")
     if check and r.returncode != 0:
         raise AssertionError("cf_state %s failed:\n%s\n%s" % (args, r.stdout, r.stderr))
     return r

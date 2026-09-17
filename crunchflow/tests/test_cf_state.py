@@ -401,5 +401,54 @@ class SpecScoreCardTest(unittest.TestCase):
             self.assertNotIn("/10", rendered, repr(value))
 
 
+class UngovernedRepoTest(unittest.TestCase):
+    """A repository that never ran the pipeline must stay untouched.
+
+    `usage --from-hook` is a Stop hook: it fires at the end of every turn in
+    every project the plugin is enabled for, governed or not. Its no-state
+    path returns silently - but main() used to create .crunchflow/ before
+    dispatch, to hold the write lock, so the silent return still left a state
+    directory behind in a repository that never opted in.
+    """
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.cwd = self._tmp.name
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def state_dir_exists(self):
+        return os.path.exists(os.path.join(self.cwd, ".crunchflow"))
+
+    def test_usage_from_hook_creates_no_state_dir(self):
+        r = cf(self.cwd, "usage", "--from-hook", check=False,
+               stdin=json.dumps({"transcript_path": "nowhere.jsonl"}))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(self.state_dir_exists(),
+                         "a Stop hook created .crunchflow/ in an ungoverned repo")
+
+    def test_usage_from_hook_with_no_payload_creates_no_state_dir(self):
+        r = cf(self.cwd, "usage", "--from-hook", check=False, stdin="")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(self.state_dir_exists())
+
+    def test_state_requiring_commands_still_fail_loudly(self):
+        """Bailing before the lock must not swallow the error either."""
+        for args in (("log", "dev", "EVENT"), ("end", "--status", "done"),
+                     ("set-stage", "coder"), ("qa-loop"), ("reset",)):
+            args = (args,) if isinstance(args, str) else args
+            with self.subTest(cmd=args[0]):
+                r = cf(self.cwd, *args, check=False)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("cf_state:", r.stderr)
+                self.assertFalse(self.state_dir_exists())
+
+    def test_init_still_creates_the_state_dir(self):
+        cf(self.cwd, "init", "--idea", "x")
+        self.assertTrue(self.state_dir_exists())
+        self.assertTrue(read_state(self.cwd)["pipeline_active"])
+
+
 if __name__ == "__main__":
     unittest.main()
