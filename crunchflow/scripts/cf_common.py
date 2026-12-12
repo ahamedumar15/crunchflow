@@ -762,16 +762,36 @@ def fr_entries(text):
     a spec that covers nothing at all.
     """
     defined, mentioned = {}, {}
+    # A definition wrapped over several indented lines (Analysts wrap long
+    # bullets) continues into those lines; they are part of its text.
+    wrapping = []                              # (table, number) the last line set
     for line in (text or "").splitlines():
+        if wrapping and is_continuation(line) and not FR_RE.search(line):
+            for table, number in wrapping:
+                table[number] = (table[number] + " " + line.strip()).strip()
+            continue
+        wrapping = []
         for match in FR_RE.finditer(line):
             number = int(match.group(1))
             rest = line[match.end():].strip(ID_STRIP)
             if number not in mentioned or (rest and not mentioned[number]):
                 mentioned[number] = rest
+                wrapping.append((mentioned, number))
             if LABEL_RE.match(line[match.end():]):
                 if number not in defined or (rest and not defined[number]):
                     defined[number] = rest
+                    wrapping.append((defined, number))
     return defined or mentioned
+
+
+BULLET_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s")
+
+
+def is_continuation(line):
+    """An indented, non-blank line that does not start a new list item or a
+    heading: the wrapped tail of the item above it."""
+    return bool(line.strip()) and line[:1] in (" ", "\t") \
+        and not BULLET_RE.match(line) and not line.lstrip().startswith("#")
 
 
 def fr_ids(text):

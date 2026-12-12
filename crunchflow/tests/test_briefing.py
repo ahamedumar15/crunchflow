@@ -384,6 +384,45 @@ class ArchitectBriefingTest(unittest.TestCase):
         self.assertEqual(data["non_goals"], ["No auth."])
         self.assertEqual(data["constraints"], ["Python 3.9+, stdlib only."])
 
+    def test_a_requirement_wrapped_over_several_lines_arrives_whole(self):
+        """todo-e2e run: the Analyst wraps long bullets; the briefing handed the
+        architect only each requirement's first line."""
+        h.write_doc(self.cwd, "docs/01-brief.md",
+                    "# Brief\n\n## Functional requirements\n"
+                    "- FR-1: A task has a title (required, 1-200 characters), an\n"
+                    "  optional due date (YYYY-MM-DD) and a priority.\n"
+                    "- FR-2: GET /tasks lists tasks.\n"
+                    "- FR-3: POST /tasks rejects an empty title,\n"
+                    "  an invalid priority, or a bad due date,\n"
+                    "  with HTTP 400.\n\n"
+                    "Free prose after a blank line is not part of FR-3.\n\n"
+                    "## Non-goals\n"
+                    "- Editing a task after creation (assumed; only\n"
+                    "  complete and delete are must-haves).\n"
+                    "- No auth.\n")
+        data = brief_json(self.cwd, "architect", "--lens", "speed")
+        text = dict((r["id"], r["text"]) for r in data["requirements"])
+        self.assertEqual(text["FR-1"], "A task has a title (required, 1-200 characters), an "
+                                       "optional due date (YYYY-MM-DD) and a priority.")
+        self.assertEqual(text["FR-2"], "GET /tasks lists tasks.")
+        self.assertEqual(text["FR-3"], "POST /tasks rejects an empty title, an invalid "
+                                       "priority, or a bad due date, with HTTP 400.")
+        self.assertEqual(data["non_goals"],
+                         ["Editing a task after creation (assumed; only complete and "
+                          "delete are must-haves).", "No auth."])
+
+    def test_the_briefing_is_utf8_whatever_the_console_encoding(self):
+        """todo-e2e run: on Windows a piped cf_brief wrote cp1252, and an em
+        dash in an AC reached the developer as U+FFFD. A briefing carries the
+        spec's exact words; it must carry its exact characters too."""
+        h.write_doc(self.cwd, "docs/01-brief.md",
+                    "# Brief\n- FR-1: boundary edge case — due today is not overdue.\n")
+        env = dict(os.environ, PYTHONIOENCODING="cp1252", PYTHONUTF8="0")
+        result = subprocess.run([sys.executable, BRIEF, "architect", "--lens", "speed"],
+                                cwd=self.cwd, capture_output=True, env=env)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("edge case — due today".encode("utf-8"), result.stdout)
+
     def test_the_lens_is_carried_and_explained(self):
         for lens in ("speed", "simplicity", "scalability"):
             data = brief_json(self.cwd, "architect", "--lens", lens)

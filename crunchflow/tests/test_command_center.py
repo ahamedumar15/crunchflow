@@ -662,6 +662,33 @@ class LaunchTest(unittest.TestCase):
         self.assertEqual(opened, [self.port, self.port],
                          "the tab was closed, so the next command must open one")
 
+    def test_a_server_for_another_project_is_not_reused(self):
+        """todo-e2e run: a new project's /crunch found the port held by the
+        previous project's server, said 'already open', and showed the old
+        trail. A server is only reusable by the project it serves."""
+        opened = self.stub_browser()
+        self.addCleanup(cf_center.stop, self.cwd)
+        cf_center.launch(self.cwd)
+        self.assertEqual(cf_center.server_info(self.port)["project"],
+                         os.path.realpath(self.cwd))
+
+        other = tempfile.TemporaryDirectory()
+        self.addCleanup(other.cleanup)
+        h.cf(other.name, "init", "--idea", "another thing")
+        config = os.path.join(other.name, ".crunchflow", "config.json")
+        with open(config, "w", encoding="utf-8") as f:
+            json.dump({"command_center": {"port": self.port}}, f)
+        self.addCleanup(cf_center.stop, other.name)
+
+        self.assertEqual(cf_center.launch(other.name), 0)
+        self.assertEqual(len(opened), 2, opened)
+        second = opened[1]
+        self.assertNotEqual(second, self.port, "the other project's server was reused")
+        self.assertEqual(cf_center.server_info(second)["project"],
+                         os.path.realpath(other.name))
+        self.assertEqual(cf_center.server_info(self.port)["project"],
+                         os.path.realpath(self.cwd), "the first server was disturbed")
+
     def test_a_server_that_cannot_count_viewers_still_gets_a_tab(self):
         """An older server (no /api/viewers) or no answer: open one, as before."""
         self.assertIsNone(cf_center.viewer_count(free_port(), timeout=1))

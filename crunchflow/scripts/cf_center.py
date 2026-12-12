@@ -1126,6 +1126,11 @@ def serve(port=DEFAULT_PORT, cwd=None, open_browser_when_up=False,
                         watch["streams"] -= 1
             elif route.path == "/api/viewers":
                 self._send(json.dumps({"viewers": viewers()}), "application/json")
+            elif route.path == "/api/project":
+                # Instant, unlike /api/viewers: lets a launcher tell this server
+                # is someone else's run before reusing it (see launch()).
+                self._send(json.dumps({"project": os.path.realpath(base)}),
+                           "application/json")
             else:
                 self.send_error(404)
 
@@ -1314,15 +1319,57 @@ def open_browser(port):
         return False
 
 
+def _get_json(port, route, timeout):
+    from urllib.request import urlopen
+    try:
+        with urlopen("http://127.0.0.1:%d%s" % (port, route), timeout=timeout) as r:
+            return json.loads(r.read().decode("utf-8"))
+    except Exception:                         # noqa: BLE001 - unknown means "cannot say"
+        return None
+
+
+def server_info(port, timeout=2.0):
+    """{"project": path} for the storyboard on `port`, or None if it cannot say
+    (an older server without the route, something else on the port, no answer)."""
+    data = _get_json(port, "/api/project", timeout)
+    return data if isinstance(data, dict) and data.get("project") else None
+
+
 def viewer_count(port, timeout=6.0):
     """How many storyboard tabs the server on `port` has open, or None if it
     cannot say (an older server without the route, or no answer)."""
-    from urllib.request import urlopen
+    data = _get_json(port, "/api/viewers", timeout)
     try:
-        with urlopen("http://127.0.0.1:%d/api/viewers" % port, timeout=timeout) as r:
-            return int(json.loads(r.read().decode("utf-8"))["viewers"])
-    except Exception:                         # noqa: BLE001 - unknown means "open one"
+        return int(data["viewers"])
+    except (TypeError, KeyError, ValueError):
         return None
+
+
+def _same_project(a, b):
+    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+
+
+PORT_SEARCH = 20                              # how far past the configured port to look
+
+
+def _port_for(base, port):
+    """(port, running) for this project's storyboard, or (None, False).
+
+    A server on the configured port that serves ANOTHER project is not ours to
+    reuse: it would show that project's trail under this run's name (todo-e2e
+    run). Then the next port that is free, or already ours, wins. Something
+    that cannot say whose it is - an older server, a squatter - is left to the
+    old rule: the page is at that port, so point the browser there.
+    """
+    for candidate in range(port, port + PORT_SEARCH):
+        if port_is_free(candidate):
+            return candidate, False
+        if not wait_for_port(candidate):
+            return None, False
+        info = server_info(candidate)
+        if info is None or _same_project(info["project"], base):
+            return candidate, True
+    return None, False
 
 
 def launch(cwd=None, port=None):
@@ -1342,13 +1389,16 @@ def launch(cwd=None, port=None):
     port = port or settings.get("port") or DEFAULT_PORT
 
     fresh = False
-    if port_is_free(port):
+    port, running = _port_for(base, port)
+    if port is None:
+        return 0
+    if not running:
         fresh = spawn_detached(port, base)
         if not fresh:
             return 0
-    # Whoever owns it, the page is at that port; an existing server from an
-    # earlier command is exactly what we want to reuse rather than rival.
-    if not wait_for_port(port):
+    # A running server was already knocked on by _port_for; knocking again
+    # could find a squatter's backlog full. Only a fresh one needs the wait.
+    if fresh and not wait_for_port(port):
         return 0
     # One storyboard, not one per command: a tab that is still open is already
     # showing this run live, so another would only be a duplicate. Open one

@@ -158,13 +158,20 @@ def code_mutations(code_line):
     return [(p, r, d) for p, r, d in MUTATIONS if re.search(p, code_line)]
 
 
+# `if __name__ == "__main__":` flipped to `!=` runs the entry point on import:
+# a server starts and the suite hangs rather than failing. A spot-check that
+# hangs proves nothing about the suite, so the guard is never a candidate.
+MAIN_GUARD_RE = re.compile(r"""^\s*if\s+__name__\s*[!=]=\s*['"]__main__['"]\s*:""")
+
+
 def candidate_lines(lines, ext=".py"):
     """Indexes of lines a mutation can apply to: an operator in code, never in a
-    string, docstring or comment, and never on an import."""
+    string, docstring or comment, never on an import or the __main__ guard."""
     out = []
     for i, (line, code) in enumerate(zip(lines, code_view(lines, ext))):
         stripped = line.strip()
-        if not code.strip() or stripped.startswith(("import ", "from ")):
+        if not code.strip() or stripped.startswith(("import ", "from ")) \
+                or MAIN_GUARD_RE.match(line):
             continue
         if code_mutations(code):
             out.append(i)

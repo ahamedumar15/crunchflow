@@ -192,7 +192,9 @@ def section(text, pattern):
             continue
         if collecting and HEADING_RE.match(stripped):
             break
-        if collecting and stripped:
+        if collecting and out and common.is_continuation(line):
+            out[-1] = (out[-1] + " " + stripped).strip()     # a wrapped bullet's tail
+        elif collecting and stripped:
             out.append(stripped.lstrip("-*+ ").strip())
     return out
 
@@ -574,6 +576,12 @@ def main():
     qa.add_argument("--json", action="store_true")
 
     args = parser.parse_args()
+    # A briefing carries the spec's exact words, so it must carry their exact
+    # characters: a piped stdout on Windows defaults to the ANSI code page,
+    # which turned an AC's em dash into U+FFFD for the agent reading it.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
     base = os.getcwd()
     try:
         brief = build_brief(args.role, base, getattr(args, "task", None),

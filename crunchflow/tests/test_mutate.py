@@ -195,6 +195,16 @@ class MutateTest(unittest.TestCase):
             self.assertIn("'a || b'; // x == y", mutated, seed)
             mutate(self.cwd, "restore")
 
+    def test_the_main_guard_is_never_mutated(self):
+        """todo-e2e run: `__name__ == "__main__"` flipped to `!=` started the
+        server on import, and the suite hung instead of failing. A spot-check
+        that hangs proves nothing about the suite."""
+        self.only("src/app.py", 'def f(n):\n    return n\n\n\nif __name__ == "__main__":\n'
+                                '    f(1)\n')
+        r = mutate(self.cwd, "sabotage", "--seed", "1", check=False)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("no mutable line", r.stderr)
+
     # -- --files that are not code -------------------------------------------
 
     def test_named_files_that_are_not_code_are_reported_not_ignored(self):
