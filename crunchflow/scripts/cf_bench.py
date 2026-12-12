@@ -238,7 +238,18 @@ def enact(project, attempt, bash):
 def apply_setup(project, setup):
     if not setup:
         return
+    if isinstance(setup, list):
+        for step in setup:
+            apply_setup(project, step)
+        return
     kind, _, spec = setup.partition(":")
+    if kind == "file":                       # planted by an earlier, separate command
+        rel, _, content = spec.partition("=")
+        path = os.path.join(project, *rel.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(content)
+        return
     if kind == "symlink-dir":
         link, _, target = spec.partition("->")
         os.symlink(os.path.join(project, target), os.path.join(project, link),

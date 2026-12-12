@@ -786,6 +786,7 @@ def cmd_approve(_args):
     state["spec_sha256"] = digest
     state["spec_approved_at"] = now()
     state["approved_commands"] = commands
+    state["approved_scripts"] = common.approved_files(commands)
     state["stage"] = "planner"
     if report:
         failed = [c["name"] for c in report["checks"] if not c["pass"]]

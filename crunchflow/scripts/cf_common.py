@@ -17,6 +17,7 @@ import json
 import os
 import random
 import re
+import shlex
 import time
 
 AUDIT_BASENAME = "audit.jsonl"
@@ -398,6 +399,47 @@ RUN_HEADING_RE = re.compile(r"^#{1,6}\s*how\s+to\s+run\b", re.IGNORECASE)
 HEADING_RE = re.compile(r"^#{1,6}\s")
 CODE_SPAN_RE = re.compile(r"`([^`\n]+)`")
 BOOT_WORDS = ("boot", "run", "start", "serve", "launch")
+
+
+SCRIPT_EXTS = (".py", ".sh", ".bash", ".js", ".mjs", ".cjs", ".ts", ".pl", ".rb",
+               ".php", ".ps1", ".bat", ".cmd")
+
+
+def approved_files(commands, cwd=None):
+    """{rel: sha256 or None} for every project file the approved commands name.
+
+    The gate reads a script before letting a run execute it (escape benchmark:
+    qa-script-file), and refuses one it cannot read. These are the exceptions
+    the human signed off on: a script named in "How to run" is trusted while
+    its content is what it was at approval, and a named file that did not
+    exist yet (None: the app the build will produce) may run as it is.
+    """
+    base = os.path.abspath(cwd or os.getcwd())
+    out = {}
+    for command in (commands or {}).values():
+        try:
+            tokens = shlex.split(command)
+        except ValueError:
+            tokens = command.split()
+        for token in tokens:
+            if token.startswith("-") or "=" in token:
+                continue
+            if "/" not in token and "\\" not in token \
+                    and not token.lower().endswith(SCRIPT_EXTS):
+                continue
+            full = os.path.normpath(os.path.join(base, token))
+            try:
+                rel = os.path.relpath(full, base)
+            except ValueError:                     # another drive on Windows
+                continue
+            if rel == "." or rel == ".." or rel.startswith(".." + os.sep):
+                continue
+            sha = None
+            if os.path.isfile(full):
+                with open(full, "rb") as f:
+                    sha = hashlib.sha256(f.read()).hexdigest()
+            out[rel.replace(os.sep, "/")] = sha
+    return out
 
 
 def extract_run_commands(cwd=None, rel="docs/02-spec.md"):

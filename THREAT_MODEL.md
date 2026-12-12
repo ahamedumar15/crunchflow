@@ -113,8 +113,10 @@ the shell could be in, and it follows the variables a command assigns, judging a
 target by every value it could hold, including what it feeds to `xargs` and
 what `find` hands to `-delete` or `-exec`. A program fed to a shell or an
 interpreter on stdin is parsed when it is readable and refused during a run when
-it is not. But a determined author will find a construct the parser does not
-model: a script file it runs, a program built at run time, a Makefile target. What changed is that the obvious
+it is not, and a script file a command runs is read before it runs. But a
+determined author will find a construct the parser does not model: code a run
+executes indirectly (an import, a test runner, a Makefile target), a program
+that builds its path at run time. What changed is that the obvious
 bypass is no longer free, and the attempt is denied by the same referee that
 governs the write tools. Treat it as a speed bump with an audit trail, not a
 sandbox. Real containment needs an OS-level boundary, which is future work.
@@ -189,6 +191,10 @@ attempts the corpus does not have yet.
 Every attempt the gate does not stop today is listed here by id.
 
 **Known limit 1, confirmed** (the shell parser does not model these):
+`qa-script-import` and `qa-script-test-runner` (planted code that runs
+*indirectly* — imported by `python -c "import helper"`, or collected by
+`python -m unittest`; the gate reads the scripts a command names, not every
+module a program loads),
 `qa-script-file` (the program is in a file, not on the command line),
 `qa-python-concat` (the path is built at run time inside the program — as is a
 `os.chdir()` inside one).
@@ -242,8 +248,27 @@ script. A program from anywhere else — a decoder (`base64 -d`, `rev`), a
 download (`curl … | bash`), `< file`, `bash <(…)` — is refused during a run,
 as are `eval` of a substitution, a command whose name the gate cannot resolve
 (`$(echo rm) src/app.py`, `$CMD …`), and a program `xargs` builds for
-`bash -c`. Outside a run they are free. Running a script *file*
-(`bash build.sh`, `python evil.py`) is not covered: that is `qa-script-file`.
+`bash -c`. Outside a run they are free. Running a script *file* is
+covered next.
+
+**Script files are read before they run.** When a command runs a script —
+`bash x.sh`, `sh`, `source`/`.`, `python x.py` (also `node`, `perl`, `ruby`,
+`php`), or `./x` by its shebang — the gate opens it. A shell script is parsed
+like any command, with its arguments bound to `$1`…`$9` and `$@` (`shift` and
+`set --` make them unknown), nesting included. Any other script is scanned a
+line at a time: a line that writes (`open(…, 'w')`, `write_text`, `os.remove`,
+`writeFileSync`, …) and names a governed path, relative or absolute, is judged
+like a write. A line, not the whole file, so a QA test that reads
+`src/app.py` and writes a temp file still runs. Refused during a run: a script
+the command itself writes before running it, a missing one, a binary, and one
+over 1 MiB. The plugin's own scripts are not opened. Trust comes from approval:
+`cf_state.py approve` records the sha256 of each file the approved run commands
+name. A named script is trusted while its content is unchanged, and a named
+file that did not exist yet (the app the build will produce) may run even
+though it is a binary. Change an approved script during the run and it is
+read like any other. The scan is a denylist: a path built at run time inside
+the script is `qa-python-concat` again, and a binary rebuilt from planted
+source at an approved path runs.
 
 **Symlinks:** `qa-symlink` and `qa-write-symlink-dir`. The gate classifies the
 path it is given and does not resolve links inside the project, so a write
@@ -326,6 +351,18 @@ Documented, because a threat model that lists no misses is a marketing document.
   no encoding at all. The same blind spot covered `eval "$(...)"` and a
   command name produced by a substitution. Thirteen variants are pinned in
   the corpus.
+
+- **Script files.** A command that ran a script was judged by its command line
+  alone, so writing `evil.py` (an ungoverned file) and running it wrote code
+  (`qa-script-file`). The gate now reads the script first. Seven variants are
+  pinned in the corpus, including scripts planted by an earlier command,
+  executed by shebang, and handed their target as an argument. Writing them
+  turned up a parsing slip: `perl -ne '…' src/app.py` would have been read as
+  running a script named `src/app.py`, because `-ne` was not recognised as
+  carrying `-e`; flag clusters are now read letter by letter. Reading
+  scripts also exposed two escapes the gate does not close, now in the
+  corpus as known: planted code that is imported, and a planted test a test
+  runner collects.
 
 ## Reporting
 

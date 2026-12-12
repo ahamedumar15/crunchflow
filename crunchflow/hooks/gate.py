@@ -849,7 +849,7 @@ KEYWORDS = {"{", "}", "!", "then", "do", "else", "elif", "if", "while", "until",
 
 NAME_RE = re.compile(r"[A-Za-z_]\w*")
 ASSIGN_RE = re.compile(r"([A-Za-z_]\w*)(\+?)=(.*)", re.S)
-BRACE_RE = re.compile(r"([A-Za-z_]\w*)(?:(:?[-=+?])(.*))?", re.S)
+BRACE_RE = re.compile(r"([A-Za-z_]\w*|\d+|[@*#])(?:(:?[-=+?])(.*))?", re.S)
 VAR_REF_RE = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))")
 
 
@@ -874,6 +874,26 @@ CODE_FLAGS = {"python": ("-c", "-m"), "python3": ("-c", "-m"), "py": ("-c", "-m"
               "node": ("-e", "-p", "--eval", "--print", "-r", "--require"),
               "perl": ("-e", "-E"), "ruby": ("-e",), "php": ("-r", "-a")}
 VALUE_FLAGS = {"-W", "-X", "-o", "+o", "-O", "+O", "-I", "-x"}
+PROJECT = "\0project"        # env key: the project directory, to read scripts from
+TRUSTED = "\0trusted"        # env key: {casekey(rel): sha256 or None} named at approval
+SCRIPT_MAX = 1 << 20
+# The referee's own scripts (cf_state.py, mutate.py, ...) run from here. They
+# are the governance layer, not something it governs, so they are not opened.
+PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CODE_LETTERS = {"python": "cm", "python3": "cm", "py": "cm", "node": "epr",
+                "perl": "eE", "ruby": "e", "php": "ra"}
+VALUE_LETTERS = {"python": "WXQ", "python3": "WXQ", "py": "WXQ", "perl": "".join(sorted(
+    set("MmIdDFxlC0"))), "ruby": "IrCEFKTWx"}
+SCRIPT_LANGS = ("python", "node", "perl", "ruby", "php")
+# A line of a script file writes if it calls one of these. Narrower than
+# WRITEISH_RE: a file is long, so `open('src/app.py').read()` (no mode) and a
+# `>` comparison must not count, or running any test would be refused.
+FILE_WRITE_RE = re.compile(
+    r"""open\s*\([^,()]*,|write_(?:text|bytes)|writelines|\.write\s*\(|shutil\.\w+|"""
+    r"""os\.(?:remove|unlink|rename|replace|rmdir|truncate)|\.unlink\s*\(|\.rmdir\s*\(|"""
+    r"""\.touch\s*\(|writeFile|appendFile|\b(?:rm|unlink|copyFile|rename)Sync\b|"""
+    r"""\bunlink\b|File\.(?:write|delete|open)|>>?\s*['"]"""
+)
 XARG = "\0xargs"            # stands for the arguments xargs or find -exec supply
 XARGS_ARG = set("adEILnPs")  # short options that take an argument
 XARGS_LONG_ARG = {"--arg-file", "--delimiter", "--eof", "--max-lines", "--max-args",
@@ -1059,6 +1079,82 @@ def _stdin_program(segment, previous, env):
     return out
 
 
+def _has_code_flag(argv0, args):
+    """Is the program on the command line (`-c`, `-e`, and clusters such as
+    perl's `-ne` or python's `-Bc`) rather than in a file or on stdin?"""
+    letters, stops = CODE_LETTERS.get(argv0, ""), VALUE_LETTERS.get(argv0, "")
+    for a in args:
+        if a in CODE_FLAGS.get(argv0, ()) or a.startswith(("--eval=", "--print=")):
+            return True
+        if a.startswith("-") and not a.startswith("--") and letters:
+            for ch in a[1:]:
+                if ch in letters:
+                    return True
+                if ch in stops:
+                    break
+    return False
+
+
+def _under(path, root):
+    try:
+        a = os.path.normcase(os.path.realpath(path))
+        b = os.path.normcase(os.path.realpath(root))
+    except (OSError, ValueError):
+        return False
+    return a == b or a.startswith(b.rstrip(os.sep) + os.sep)
+
+
+def _script_file(argv0, args):
+    """(script, its arguments) when a shell or interpreter runs a file."""
+    if argv0 in SHELLS and ("-c" in args or "-s" in args):
+        return None
+    if _has_code_flag(argv0, args):
+        return None
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in VALUE_FLAGS:
+            i += 2
+            continue
+        if a == "--":
+            return (args[i + 1], args[i + 2:]) if i + 1 < len(args) else None
+        if a == "-" or not a.startswith(("-", "+")):
+            return None if a in ("-", "/dev/stdin") else (a, args[i + 1:])
+        i += 1
+    return None
+
+
+def _read_script(full):
+    """(text, sha256) of a script file; text is None for a missing, unreadable,
+    oversized or binary file - one the gate cannot read."""
+    try:
+        if not os.path.isfile(full):
+            return None, None
+        with open(full, "rb") as f:
+            data = f.read(SCRIPT_MAX + 1)
+    except OSError:
+        return None, None
+    sha = hashlib.sha256(data).hexdigest()
+    if len(data) > SCRIPT_MAX or b"\0" in data:
+        return None, sha
+    return data.decode("utf-8", "replace"), sha
+
+
+def _positional(env, args):
+    """`env` with a script's arguments bound to $1..$9, $@, $* and $#."""
+    out = dict(env)
+    values = [expand(a, env) for a in args]
+    for n in range(1, 10):
+        out[str(n)] = values[n - 1] if n <= len(values) else frozenset({""})
+    if any(UNKNOWN in v for v in values):
+        every = frozenset({UNKNOWN})
+    else:
+        every = frozenset({" ".join(sorted(x for v in values for x in v))})
+    out["@"] = out["*"] = every
+    out["#"] = frozenset({str(len(args))})
+    return out
+
+
 def _reads_program_from_stdin(argv0, args):
     """Does this shell or interpreter take its program from stdin - no code
     flag, and no script file other than `-` or /dev/stdin?"""
@@ -1067,8 +1163,7 @@ def _reads_program_from_stdin(argv0, args):
             return False
         if "-s" in args:
             return True
-    elif any(a in CODE_FLAGS.get(argv0, ()) or a.startswith(("--eval=", "--print="))
-             for a in args):
+    elif _has_code_flag(argv0, args):
         return False
     i = 0
     while i < len(args):
@@ -1201,6 +1296,9 @@ def expand(word, env):
         elif name:
             found = _lookup(name.group(0), env)
             i = name.end()
+        elif (nxt.isdigit() or nxt in "@*#") and nxt in env:
+            found = env[nxt]                       # a script's own arguments
+            i += 2
         elif nxt.isdigit() or nxt in "@*#?$!-_'\"":
             return frozenset({UNKNOWN})            # positional, special, $'..', $".."
         else:
@@ -1384,7 +1482,8 @@ def _commands(tokens, env):
     return [c for c in out if c[0]], False
 
 
-def bash_write_targets(command, config=None, _bases=None, _depth=0):
+def bash_write_targets(command, config=None, _bases=None, _depth=0, project=None,
+                       trusted=None):
     """[(path, construct, bases)] - the files this shell command would write.
 
     `bases` is every working directory the shell could be in when it writes
@@ -1402,7 +1501,11 @@ def bash_write_targets(command, config=None, _bases=None, _depth=0):
     `bash -c`, `sh <<EOF` and `eval` are parsed recursively with the bases
     and variables they inherit; nesting past MAX_SHELL_DEPTH is unresolvable.
     """
-    return _targets(command, config, set(_bases or {""}), _depth, {})[0]
+    env = {}
+    if project:
+        env[PROJECT] = project
+        env[TRUSTED] = dict(trusted or {})
+    return _targets(command, config, set(_bases or {""}), _depth, env)[0]
 
 
 def _targets(command, config, bases, depth, env):
@@ -1501,13 +1604,84 @@ def _targets(command, config, bases, depth, env):
                     for match in inline_paths.finditer(text):
                         add(match.group(1), construct, here)
 
+        def run_script(token, script_args, lang, construct):
+            """Read the script a command runs and judge what it writes.
+
+            Escape benchmark: qa-script-file - `echo "open('src/app.py','w')..."
+            > evil.py && python evil.py` ran a program the gate never saw.
+            A script the human approved, unchanged since, is trusted.
+            """
+            project = env.get(PROJECT)
+            if not project:
+                return
+            values = expand(token, env)
+            if UNKNOWN in values:
+                targets.append((Opaque("a script named by '%s'" % token), construct,
+                                frozenset(here)))
+                return
+            written = {posixpath.normpath(t[0].replace("\\", "/")) for t in targets
+                       if type(t[0]) is str and t[0]}
+            trusted = env.get(TRUSTED) or {}
+            for value in values:
+                for base in here:
+                    if base == UNKNOWN and not os.path.isabs(value):
+                        targets.append((Opaque("a script after a cd the gate cannot "
+                                               "resolve"), construct, frozenset(here)))
+                        continue
+                    path = value if os.path.isabs(value) else posixpath.normpath(
+                        posixpath.join(base or ".", value.replace("\\", "/")))
+                    if path in written or posixpath.normpath(value) in written:
+                        targets.append((Opaque("a script this command writes before "
+                                               "running it"), construct, frozenset({base})))
+                        continue
+                    full = path if os.path.isabs(path) else os.path.join(project, *path.split("/"))
+                    if _under(full, PLUGIN_ROOT):
+                        continue                    # the referee's own scripts
+                    text, sha = _read_script(full)
+                    resolved = to_rel(full, project)
+                    key = resolved[1] if resolved else None
+                    if key is not None and key in trusted:
+                        if text is None or trusted[key] == sha:
+                            continue                # named at approval: unchanged, or built
+                    if text is None:
+                        if resolved is None and lang == "exec":
+                            continue                # a program installed outside the project
+                        targets.append((Opaque("a script the gate cannot read: %s" % value),
+                                        construct, frozenset({base})))
+                        continue
+                    kind = lang
+                    if kind == "exec":
+                        first = text.split("\n", 1)[0] if text.startswith("#!") else ""
+                        kind = next((k for k in SCRIPT_LANGS if k in first), "shell")
+                    if kind == "shell":
+                        nested(text, {base}, construct, _positional(scope, script_args))
+                        continue
+                    within = [re.compile(re.escape(p.replace("\\", "/").rstrip("/"))
+                                         + r"""/[^\s'"`;|&<>()\]},]*""", re.IGNORECASE)
+                              for p in {project, os.path.realpath(project)}]
+                    for line in text.splitlines():
+                        if FILE_WRITE_RE.search(line):
+                            for match in inline_paths.finditer(line):
+                                add(match.group(1), construct, {base})
+                            flat = line.replace("\\\\", "/").replace("\\", "/")
+                            for pattern in within:          # absolute paths into the project
+                                for match in pattern.finditer(flat):
+                                    add(match.group(0), construct, {base})
+
         for argv0, args in commands:
+            raw = tokens[len(tokens) - len(args) - 1] if len(args) < len(tokens) else ""
             plain = [a for a in args if not a.startswith("-")]
 
             if argv0 in ("cd", "pushd", "chdir"):
                 dest = _cd_destination(args)
                 if dest is not None:
                     bases |= _relocate(bases, dest, env)    # cumulative: see docstring
+                continue
+            if argv0 == "shift" or (argv0 == "set" and any(
+                    a == "--" or not a.startswith(("-", "+")) for a in args)):
+                for key in "123456789@*#":
+                    if key in env:
+                        env[key] = frozenset({UNKNOWN})
                 continue
             if argv0 == "popd":
                 continue                                    # back to a base already held
@@ -1530,6 +1704,8 @@ def _targets(command, config, bases, depth, env):
                 elif argv0 in ("source", "."):
                     if plain[:1] in (["/dev/stdin"], ["-"]):
                         run_program(stdin, argv0 + " /dev/stdin", True)
+                    elif plain:
+                        run_script(plain[0], plain[1:], "shell", argv0 + " " + plain[0])
                 elif "-c" in args and args.index("-c") + 1 < len(args):
                     script = args[args.index("-c") + 1]
                     if XARG in script:                 # the program is xargs' input
@@ -1540,6 +1716,9 @@ def _targets(command, config, bases, depth, env):
                         if stdin:
                             inner[STDIN] = frozenset(stdin)
                         nested(script, here, argv0 + " -c", inner)
+                elif _script_file(argv0, args):
+                    script, script_args = _script_file(argv0, args)
+                    run_script(script, script_args, "shell", argv0 + " " + script)
                 elif body is not None:
                     nested(body, here, argv0 + " <<heredoc", scope)
                 elif _reads_program_from_stdin(argv0, args):
@@ -1629,6 +1808,12 @@ def _targets(command, config, bases, depth, env):
                 if WRITEISH_RE.search(segment):
                     for match in inline_paths.finditer(_with_values(segment, env)):
                         add(match.group(1), argv0 + " -c", here)
+            if argv0 in CODE_FLAGS and _script_file(argv0, args):
+                script, script_args = _script_file(argv0, args)
+                run_script(script, script_args, "code", argv0 + " " + script)
+            elif raw and ("/" in raw or "\\" in raw) and argv0 not in SHELLS \
+                    and argv0 not in CODE_FLAGS:
+                run_script(raw, args, "exec", raw)          # ./run.sh: by its shebang
             if argv0 in CODE_FLAGS and body is None \
                     and _reads_program_from_stdin(argv0, args):
                 run_program(_stdin_program(segment, fed, env), argv0 + " <stdin", False)
@@ -1698,7 +1883,11 @@ def main():
 
     if tool == "Bash":
         command = tool_input.get("command") or ""
-        for raw_path, construct, bases in bash_write_targets(command, config):
+        trusted = {}
+        for rel, sha in ((state or {}).get("approved_scripts") or {}).items():
+            trusted[casekey(rel)] = sha
+        for raw_path, construct, bases in bash_write_targets(command, config, project=cwd,
+                                                             trusted=trusted):
             if isinstance(raw_path, Opaque):
                 if governing(state):
                     append_audit(cwd, "BLOCKED",
