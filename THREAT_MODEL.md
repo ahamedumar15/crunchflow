@@ -72,7 +72,9 @@ model only gets to hear the answer.
 | The audit trail cannot be truncated | append-only JSONL, archived on reset | `test_audit_trail_is_append_only` |
 | An edited, inserted, deleted or reordered audit entry is detectable | `prev` hash chain, `cf_state.py verify-trail` | `test_an_edited_entry_is_named_by_the_line_after_it` |
 | Concurrent writers (parallel hooks, cf_state) do not fork the chain | `audit.lock` around each append | `test_racing_gate_processes_do_not_fork_the_chain` |
-| *Not yet:* entries cut off the **end** of the trail | a chain has no later link to break; needs the head recorded elsewhere (planned run receipt) | `test_truncating_the_end_is_the_stated_limit` |
+| Entries cut off the **end** of the trail are detectable once a receipt exists | the receipt records the head and entry count; `verify-receipt` requires that prefix (a chain alone cannot: `test_truncating_the_end_is_the_stated_limit`) | `test_a_trail_cut_back_below_the_receipt_is_caught` |
+| An edited receipt is detectable | `RECEIPT_ISSUED` in the trail carries the receipt's sha256 | `test_an_edited_receipt_is_caught` |
+| The approved spec still matches the run's receipt | `verify-receipt` re-hashes the spec | `test_a_spec_changed_after_the_run_is_caught` |
 | The governed layout cannot be edited by an agent | rule 0 covers all of `.crunchflow/` | `test_crunchflow_dir_always_denied` |
 | The layout cannot change mid-run | `config` refuses while `pipeline_active` | `test_the_layout_cannot_change_mid_run` |
 | A governed session writes only its declared scope | rule 1a | `test_out_of_scope_code_is_denied` |
@@ -108,6 +110,8 @@ base64-encoded script, a Makefile target). What changed is that the obvious
 bypass is no longer free, and the attempt is denied by the same referee that
 governs the write tools. Treat it as a speed bump with an audit trail, not a
 sandbox. Real containment needs an OS-level boundary, which is future work.
+
+**1b. The trail and receipt are tamper-evident, not signed.** Each audit entry chains to the one before it, and the run receipt (`.crunchflow/receipt.json`, issued by `end` and `govern-end`) and the trail commit to each other. That makes *partial* tampering inconsistent. It does not stop a party who can write `.crunchflow/` regenerating a trail and a receipt that agree — the gate's rule 0 stops an agent doing that, not a person. A receipt held somewhere the rewriter cannot reach (committed with the pull request) pins the history up to its issue; signing is future work. Pinned by `test_a_consistent_regeneration_is_the_stated_limit`. And the receipt's QA verdict is QA's own report, labelled as such — the receipt records it; it does not re-run the tests.
 
 **2. Command execution from a repository's spec — reduced, not eliminated.** QA
 boots the app to smoke-test it, so *something* in the working tree necessarily

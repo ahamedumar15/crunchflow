@@ -36,7 +36,7 @@ Setup facts:
 
    The briefing already carries the task, its ACs in the spec's exact words, each allowed file's content or signatures, the launcher, the authorised commands, and any QA findings for that task. **Do not also paste the spec or the task file** — that duplication is what the briefing removes. If `BRIEF` refuses, the index cannot be trusted: fix that (`CF verify-spec`), never hand-assemble around it.
 
-4. **QA.** `CF set-stage qa` → `BRIEF qa` → spawn `crunchflow-qa` with that output verbatim, plus the `mutate.py` and `cf_state.py` paths → `HANDOFF parse qa`. The briefing tells it whether this is a `full` or `differential` pass; the handoff gives you `VERDICT` and, on a FAIL, `FAILING_TASKS`.
+4. **QA.** `CF set-stage qa` → `BRIEF qa` → spawn `crunchflow-qa` with that output verbatim, plus the `mutate.py` and `cf_state.py` paths → `HANDOFF parse qa`. The briefing tells it whether this is a `full` or `differential` pass; the handoff gives you `VERDICT` and, on a FAIL, `FAILING_TASKS`. Record it, every loop: `CF log qa VERDICT --detail "<PASS|FAIL> - <REASON>"` — the run receipt and the storyboard read QA's verdict from the trail.
 
 5. **Heal loop (the best moment we have — narrate it).** If `VERDICT` is `FAIL`:
    a. `CF qa-loop` — **if this exits with an error the 3-loop budget is spent: the pipeline is already marked failed. Tell the user a human must take over (they can archive with `CF reset`) and stop.**
@@ -47,7 +47,7 @@ Setup facts:
 
    `cf_trace.py --write` resolves FR → AC → task → code → test from the derived index and writes the `## Traceability` section itself — the Release agent narrates that output rather than deriving the table. If it exits 1 there are gaps and the summary must name them; if it exits 2 the index is not built from the approved spec, so stop and report that rather than shipping a table drawn from bytes nobody approved.
 
-7. **Close.** `CF end --status done`. Build the user-facing summary from the parsed `release` fields — `STATUS`, `TASKS_DONE`, `QA_LOOPS`, `BLOCKS`, `DASHBOARD` — and remind the user that `dashboard.html` + `docs/` are the full audit of requirement → task → code → test.
+7. **Close.** `CF end --status done` — this also issues `.crunchflow/receipt.json`, binding the approved spec, every task scope and the trail's hash-chain head into one checkable file; quote the receipt line it prints. Build the user-facing summary from the parsed `release` fields — `STATUS`, `TASKS_DONE`, `QA_LOOPS`, `BLOCKS`, `DASHBOARD` — and remind the user that `dashboard.html` + `docs/` are the full audit of requirement → task → code → test.
 
 ## Rules
 

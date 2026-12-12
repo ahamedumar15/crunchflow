@@ -66,6 +66,7 @@ EVENT_MAP = {
     "PIPELINE_ENDED": ("meta", "ok", "Run ended"),
     "SESSION_STARTED": ("session", "info", "Governed session started"),
     "SESSION_ENDED": ("session", "ok", "Governed session closed"),
+    "RECEIPT_ISSUED": ("meta", "ok", "Run receipt issued"),
     "STAGE": ("stage", "info", "Stage"),
     "STAGE_FORCED": ("stage", "warn", "Stage forced"),
     "REQUIREMENTS": ("human", "info", "Requirements captured"),
@@ -201,6 +202,8 @@ def archives(cwd=None):
     for name in names:
         if not (name.startswith("state-") and name.endswith(".json")):
             continue
+        if name.endswith("-receipt.json"):
+            continue      # the run's receipt, filed beside it - not a run
         stem = name[:-len(".json")]
         trail = os.path.join(base, stem + "-audit.jsonl")
         out.append({"stamp": stem[len("state-"):],

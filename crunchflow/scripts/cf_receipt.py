@@ -1,0 +1,263 @@
+#!/usr/bin/env python3
+"""cf_receipt.py — the run receipt: what was approved, what was allowed, and
+the audit trail it all happened in, in one small file a reviewer can check.
+
+A dashboard is for reading. A receipt is for checking: it is the part of a
+run that a pull request, a reviewer or a CI job can hold the code to. It
+records
+
+  * the approved spec's sha256 and the commands that approval authorised,
+  * the governed layout and every scope the run was held to - each task's
+    allowed files, or a session's scope - with the grants that widened them,
+  * what the gate did (denials, escape hatches, forced stages, gate errors),
+  * QA's verdict, labelled as QA's own report and never as a measurement,
+  * the audit trail's hash-chain head and entry count at the moment of issue.
+
+**Binding, both ways.** The receipt commits to the trail: the trail must go on
+containing the first `entries` lines, the last of which hashes to `head`, so a
+trail cut back below the receipt or rewritten underneath it no longer matches.
+And the trail commits to the receipt: issuing it appends RECEIPT_ISSUED with
+the receipt's sha256, so an edited receipt no longer matches its own entry.
+
+**The honest boundary.** None of this is a signature. Whoever can write
+`.crunchflow/` can regenerate a trail and a receipt that agree with each other
+- the gate's rule 0 stops an *agent* doing that, not a person. What the pair
+buys is that partial tampering is inconsistent, and that a receipt held
+somewhere else (committed with the PR, say) pins the trail's history up to its
+issue. Signing is the step after this one.
+
+This module only builds and checks. Writing `.crunchflow/receipt.json` is
+cf_state.py's job, because cf_state.py is the only writer of `.crunchflow/`.
+"""
+import hashlib
+import json
+import os
+import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import cf_common as common  # noqa: E402
+
+SCHEMA = "crunchflow.receipt/1"
+RECEIPT_BASENAME = "receipt.json"
+ISSUED_EVENT = "RECEIPT_ISSUED"
+ISSUED_RE = re.compile(r"\bsha256=([0-9a-f]{64})\b")
+VERDICT_RE = re.compile(r"^\s*(?:VERDICT:\s*)?(PASS|FAIL)\b", re.IGNORECASE)
+
+# Gate events a reviewer should see counted, never summarised away.
+COUNTED_EVENTS = ("BLOCKED", "ESCAPE_HATCH", "STAGE_FORCED", "GATE_ERROR",
+                  "REQUEST_FILE", "REQUEST_FILE_DENIED")
+
+
+def receipt_path(cwd=None):
+    return os.path.join(common.state_dir(cwd), RECEIPT_BASENAME)
+
+
+def canonical(receipt):
+    """The bytes a receipt's sha256 is taken over.
+
+    Canonical JSON rather than the file's bytes, so a receipt that went
+    through a line-ending conversion or a re-indent still checks: what is
+    bound is what it says, not how it was laid out.
+    """
+    return json.dumps(receipt, sort_keys=True, separators=(",", ":"),
+                      ensure_ascii=False).encode("utf-8")
+
+
+def receipt_sha(receipt):
+    return hashlib.sha256(canonical(receipt)).hexdigest()
+
+
+def render(receipt):
+    """The file's bytes: readable, stable, LF on every platform."""
+    return (json.dumps(receipt, sort_keys=True, indent=2, ensure_ascii=False)
+            + "\n").encode("utf-8")
+
+
+def nonblank_lines(path):
+    """The trail's lines as verify_chain counts them."""
+    with open(path, "rb") as f:
+        return [ln for ln in f.read().split(b"\n") if ln.strip()]
+
+
+# --- building ---------------------------------------------------------------
+
+def _layout(state):
+    config = state.get("config") or {}
+    return {key: config.get(key) for key in
+            ("code_roots", "test_roots", "qa_test_root", "docs_root")}
+
+
+def _qa_verdict(state, entries, cwd):
+    """QA's verdict and where it came from. Reported, never measured."""
+    for entry in reversed(entries):
+        if entry.get("event") == "VERDICT":
+            match = VERDICT_RE.match(entry.get("detail") or "")
+            if match:
+                return {"verdict": match.group(1).upper(),
+                        "detail": entry.get("detail"),
+                        "source": "audit trail: last VERDICT entry (QA's report)"}
+    rel = common.doc_paths(state.get("config") or {})["qa_report"]
+    try:
+        with open(os.path.join(cwd or os.getcwd(), *rel.split("/")), "r",
+                  encoding="utf-8", errors="replace") as f:
+            for line in f:
+                match = VERDICT_RE.match(line) if line.lstrip().upper().startswith(
+                    "VERDICT") else None
+                if match:
+                    return {"verdict": match.group(1).upper(), "detail": line.strip(),
+                            "source": "%s (QA's report)" % rel}
+    except OSError:
+        pass
+    return {"verdict": None, "detail": None, "source": "not recorded"}
+
+
+def build(state, cwd=None, issued_at=None):
+    """The receipt for the run in `state`, as it stands on disk right now."""
+    trail = common.audit_path(cwd)
+    chain = common.verify_chain(trail)
+    entries = common.read_audit(cwd)
+    counts = {name: 0 for name in COUNTED_EVENTS}
+    for entry in entries:
+        if entry.get("event") in counts:
+            counts[entry["event"]] += 1
+
+    session = state.get("governed") or {}
+    receipt = {
+        "schema": SCHEMA,
+        "issued_at": issued_at or common.now(),
+        "kind": "session" if session else "pipeline",
+        "run": {
+            "intent": state.get("idea"),
+            "mode": state.get("mode"),
+            "started": state.get("started"),
+            "finished": state.get("finished"),
+            "status": state.get("stage") if not session else (
+                "closed" if not session.get("active") else "open"),
+        },
+        "layout": _layout(state),
+        "gate": counts,
+        "trail": {
+            "path": ".crunchflow/" + common.AUDIT_BASENAME,
+            "entries": chain["entries"],
+            "chained": chain["chained"],
+            "legacy": chain["legacy"],
+            "head": chain["head"],
+            "intact_at_issue": chain["exists"] and not chain["breaks"],
+            "breaks_at_issue": len(chain["breaks"]),
+        },
+    }
+    if session:
+        scope = list(session.get("scope") or [])
+        receipt["scope"] = {
+            "unrestricted": not scope,
+            "paths": scope,
+            "grants_used": session.get("file_requests", 0),
+        }
+    else:
+        spec_rel = common.doc_paths(state.get("config") or {})["spec"]
+        receipt["spec"] = {
+            "path": spec_rel,
+            "approved": bool(state.get("spec_approved")),
+            "sha256": state.get("spec_sha256"),
+            "approved_at": state.get("spec_approved_at"),
+            "matches_at_issue": (bool(state.get("spec_sha256"))
+                                 and common.spec_sha256(cwd, rel=spec_rel)
+                                 == state.get("spec_sha256")),
+        }
+        receipt["approved_commands"] = dict(state.get("approved_commands") or {})
+        receipt["tasks"] = [
+            {"id": t.get("id"), "title": t.get("title"), "status": t.get("status"),
+             "allowed_files": list(t.get("allowed_files") or []),
+             "grants_used": t.get("file_requests", 0)}
+            for t in state.get("tasks") or []
+        ]
+        receipt["qa"] = dict(_qa_verdict(state, entries, cwd),
+                             heal_loops=state.get("qa_loops", 0))
+    return receipt
+
+
+# --- checking ---------------------------------------------------------------
+
+def verify(receipt_file, trail_file, cwd=None):
+    """Check a receipt against its trail and the spec on disk. Reads only.
+
+    Returns (problems, notes): problems fail the check, notes are what a
+    reviewer should still know when it passes.
+    """
+    problems, notes = [], []
+    try:
+        with open(receipt_file, "r", encoding="utf-8") as f:
+            receipt = json.load(f)
+    except OSError:
+        return ["no receipt at %s" % receipt_file], notes
+    except ValueError:
+        return ["%s is not valid JSON" % receipt_file], notes
+    if not isinstance(receipt, dict) or receipt.get("schema") != SCHEMA:
+        return ["%s is not a %s receipt" % (receipt_file, SCHEMA)], notes
+
+    # 1. The trail's own chain.
+    chain = common.verify_chain(trail_file)
+    if not chain["exists"]:
+        return problems + ["no audit trail at %s" % trail_file], notes
+    for no, why in chain["breaks"]:
+        problems.append("trail line %d: %s" % (no, why))
+
+    # 2. The receipt's commitment to the trail: the receipted prefix is still there.
+    rec_trail = receipt.get("trail") or {}
+    want, head = rec_trail.get("entries"), rec_trail.get("head")
+    lines = nonblank_lines(trail_file)
+    if not isinstance(want, int) or want < 1 or not head:
+        problems.append("receipt records no trail head to check against")
+    elif len(lines) < want:
+        problems.append("trail has %d entries but the receipt was issued at %d - "
+                        "entries were removed from the end" % (len(lines), want))
+    elif common.line_hash(lines[want - 1]) != head:
+        problems.append("trail entry %d does not hash to the receipt's head - the "
+                        "history the receipt was issued on has been rewritten" % want)
+
+    # 3. The trail's commitment to the receipt.
+    sha = receipt_sha(receipt)
+    issued = []
+    for raw in lines[want if isinstance(want, int) and want > 0 else 0:]:
+        try:
+            entry = json.loads(raw.decode("utf-8"))
+        except ValueError:
+            continue
+        if isinstance(entry, dict) and entry.get("event") == ISSUED_EVENT:
+            match = ISSUED_RE.search(entry.get("detail") or "")
+            if match:
+                issued.append(match.group(1))
+    if sha not in issued:
+        problems.append("no %s entry after the receipted head carries this receipt's "
+                        "sha256 (%s...) - the receipt was edited, or never issued"
+                        % (ISSUED_EVENT, sha[:12]))
+    elif issued[-1] != sha:
+        notes.append("a later receipt was issued after this one")
+
+    # 4. The approved spec is still the approved bytes.
+    spec = receipt.get("spec")
+    if spec and spec.get("approved"):
+        current = common.spec_sha256(cwd, rel=spec.get("path") or "docs/02-spec.md")
+        if current is None:
+            problems.append("%s is missing - it was approved at sha256 %s"
+                            % (spec.get("path"), spec.get("sha256")))
+        elif current != spec.get("sha256"):
+            problems.append("%s no longer matches the approved sha256" % spec.get("path"))
+    elif spec is not None:
+        notes.append("this run never had an approved spec")
+
+    # Things that pass but a reviewer must not miss.
+    if not rec_trail.get("intact_at_issue", True):
+        notes.append("the trail was already broken when this receipt was issued")
+    if rec_trail.get("legacy"):
+        notes.append("%d trail entries predate chaining and are not covered"
+                     % rec_trail["legacy"])
+    qa = receipt.get("qa") or {}
+    if receipt.get("kind") == "pipeline":
+        notes.append("QA verdict: %s (source: %s - reported, not measured)"
+                     % (qa.get("verdict") or "none", qa.get("source")))
+    scope = receipt.get("scope") or {}
+    if scope.get("unrestricted"):
+        notes.append("session scope was unrestricted - nothing was held to a scope")
+    return problems, notes

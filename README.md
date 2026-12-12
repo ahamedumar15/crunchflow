@@ -229,6 +229,7 @@ Prompts are suggestions; **hooks are physics**. `hooks/gate.py` runs before ever
 - **Escape hatch:** outside a pipeline or session, small edits are allowed but logged. Designed, not forgotten.
 - **Everything is audited, permanently.** Every ALLOW, DENY, approval, and scope extension appends to `.crunchflow/audit.jsonl` — append-only, never truncated, archived beside the state it explains when a run is reset. (`state.json` keeps the last 500 for display; a cache may be truncated, a trail may not.)
 - **The trail is tamper-evident.** Each entry carries the sha256 of the exact line before it, so an entry edited, inserted, deleted or reordered after the fact breaks the chain — `cf_state.py verify-trail` names the line, and prints the chain's head. What a chain cannot show is entries cut off the *end*; comparing that head with one recorded elsewhere is what catches that.
+- **Every run ends with a receipt.** `end` and `govern-end` write `.crunchflow/receipt.json`: the approved spec's sha256 and authorised commands, every task's allowed files (or the session's scope) with the grants that widened them, what the gate denied, QA's verdict (labelled as QA's report, not a measurement) and the trail's head. The receipt commits to the trail and the trail commits back to the receipt, so `cf_state.py verify-receipt` catches an edited receipt, a rewritten trail, a trail cut back below the receipt, and a spec changed after the run. It is not a signature — anyone who can write `.crunchflow/` could regenerate both consistently — so keep a copy somewhere the run cannot reach, such as the pull request.
 - **One state, no races:** every mutation goes through `cf_state.py` under `.crunchflow/state.lock`, so the three parallel architects can't erase each other's updates. Audit appends need no lock at all — `O_APPEND` plus one write — so the trail costs O(1) per event instead of rewriting the state file.
 - **Recovery is a command, not surgery:** a finished or failed run is archived with `cf_state.py reset` (`--force` to abandon a live one). A stuck run is unstuck with `set-stage --force`, which is audited as `STAGE_FORCED` — no hand-deleting state files.
 - **The numbers on the dashboard are measured.** Stage durations are derived from the audit trail's own timestamps; token counts are summed from the harness transcript by `cf_state.py usage` (wired to a `Stop` hook). Nothing on that page is a figure a model reported about itself.
@@ -312,7 +313,7 @@ CI runs the whole suite on **Ubuntu, Windows and macOS × Python 3.9–3.13** �
 
 ## What's in the box
 
-7 agent definitions (9 pipeline roles — the architect runs ×3), 5 commands, 2 skills, 2 `PreToolUse` hook matchers plus a `Stop` hook, and 11 plain-Python scripts:
+7 agent definitions (9 pipeline roles — the architect runs ×3), 5 commands, 2 skills, 2 `PreToolUse` hook matchers plus a `Stop` hook, and 12 plain-Python scripts:
 
 | Script | What it does |
 |---|---|
@@ -328,6 +329,7 @@ CI runs the whole suite on **Ubuntu, Windows and macOS × Python 3.9–3.13** �
 | `cf_ui.py` | the design system both pages import |
 | `cf_center.py` | renders and serves the live storyboard |
 | `dashboard.py` | renders the finished run report |
+| `cf_receipt.py` | builds and checks the run receipt that binds spec, scopes and trail |
 
 The two skills carry the *reasoning* behind the rules; the rules themselves live
 in the prompts and the linter, in exactly one place each, with tests that fail if

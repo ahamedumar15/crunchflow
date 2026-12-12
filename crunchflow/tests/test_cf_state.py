@@ -98,9 +98,11 @@ class CfStateTest(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.cwd, ".crunchflow", "state.json")))
         archive = os.path.join(self.cwd, ".crunchflow", "archive")
         archived = sorted(os.listdir(archive))
-        self.assertEqual(len(archived), 2, archived)
+        self.assertEqual(len(archived), 3, archived)
         self.assertTrue(any(n.endswith("-audit.jsonl") for n in archived),
                         "the audit trail must be archived, never discarded")
+        self.assertTrue(any(n.endswith("-receipt.json") for n in archived),
+                        "so must the receipt that binds them")
 
     def test_reset_force_abandons_active_run(self):
         cf(self.cwd, "init", "--idea", "x")

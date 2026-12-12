@@ -37,6 +37,8 @@ Usage:
   python cf_state.py approve                      # HUMAN gate - hash-binds the spec
   python cf_state.py verify-spec                  # does the spec still match approval?
   python cf_state.py verify-trail [--file P]      # is the audit hash chain unbroken?
+  python cf_state.py receipt                      # (re)issue the run receipt
+  python cf_state.py verify-receipt [--file R] [--trail T]  # receipt vs trail vs spec
   python cf_state.py commands [--key boot|test]    # what approval authorised QA to run
   python cf_state.py start-task --id T1 --title "..." --files "src/a.py,tests/test_a.py"
   python cf_state.py complete-task
@@ -45,7 +47,7 @@ Usage:
   python cf_state.py timings                      # measured stage durations
   python cf_state.py usage [--transcript P | --from-hook]  # real token counts
   python cf_state.py log <actor> <event> [--detail "..."]
-  python cf_state.py end --status done|failed
+  python cf_state.py end --status done|failed     # also issues the run receipt
   python cf_state.py reset [--force]              # archive a finished/failed run
 """
 import argparse
@@ -58,6 +60,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cf_common as common  # noqa: E402  (sys.path must be set before this import)
+import cf_receipt  # noqa: E402
 
 STAGES = [
     "idle", "analyst", "architects", "judge", "awaiting_approval",
@@ -414,6 +417,7 @@ def cmd_govern_end(_args):
     state["finished"] = now()
     audit(state, "human", "SESSION_ENDED",
           "%d file(s) written, %d write(s) denied" % (len(touched), blocked))
+    receipt, sha = issue_receipt(state)
     save(state)
     print("governed session closed: %s" % session.get("intent"))
     print("  files written   %d%s" % (len(touched),
@@ -425,6 +429,7 @@ def cmd_govern_end(_args):
     if tokens:
         print("  billed tokens   %d (measured from the transcript)" % tokens)
     print("Full trail: .crunchflow/audit.jsonl - render it with dashboard.py.")
+    print_receipt(receipt, sha)
 
 
 def cmd_config(args):
@@ -1225,6 +1230,62 @@ def cmd_usage(args):
                  v["cache_read"], v["cache_write"]))
 
 
+def issue_receipt(state):
+    """Write .crunchflow/receipt.json for this run and bind it into the trail.
+
+    Built after the closing entry, so the head it records includes it; then
+    RECEIPT_ISSUED carries the receipt's sha256, so trail and receipt each
+    commit to the other (see cf_receipt.py for what that does not prove).
+    """
+    receipt = cf_receipt.build(state)
+    path = cf_receipt.receipt_path()
+    tmp = path + ".tmp"
+    with open(tmp, "wb") as f:
+        f.write(cf_receipt.render(receipt))
+    os.replace(tmp, path)
+    sha = cf_receipt.receipt_sha(receipt)
+    audit(state, "harness", cf_receipt.ISSUED_EVENT,
+          "sha256=%s .crunchflow/%s | trail head %s at entry %d"
+          % (sha, cf_receipt.RECEIPT_BASENAME, (receipt["trail"]["head"] or "-")[:12],
+             receipt["trail"]["entries"]))
+    return receipt, sha
+
+
+def print_receipt(receipt, sha):
+    print("receipt: .crunchflow/%s (sha256 %s...)" % (cf_receipt.RECEIPT_BASENAME, sha[:12]))
+    print("  trail head %s... at entry %d%s"
+          % ((receipt["trail"]["head"] or "-")[:12], receipt["trail"]["entries"],
+             "" if receipt["trail"]["intact_at_issue"]
+             else "  - TRAIL WAS ALREADY BROKEN AT ISSUE"))
+    print("  check it any time: cf_state.py verify-receipt")
+
+
+def cmd_receipt(_args):
+    state = require_state()
+    receipt, sha = issue_receipt(state)
+    save(state)
+    print_receipt(receipt, sha)
+
+
+def cmd_verify_receipt(args):
+    """Check a receipt against its trail and the spec on disk. Reads only."""
+    receipt_file = args.file or cf_receipt.receipt_path()
+    trail_file = args.trail or common.audit_path()
+    problems, notes = cf_receipt.verify(receipt_file, trail_file)
+    if problems:
+        lines = ["cf_state: receipt does NOT check out - %d problem(s):" % len(problems)]
+        lines += ["  - %s" % p for p in problems]
+        lines += ["  note: %s" % n for n in notes]
+        sys.exit("\n".join(lines))
+    print("receipt checks out: %s" % receipt_file)
+    print("  the trail still contains the history it was issued on, its chain is "
+          "intact, and it records this exact receipt.")
+    for n in notes:
+        print("  note: %s" % n)
+    print("  Not a signature: anyone who can write .crunchflow/ could regenerate "
+          "both consistently.")
+
+
 def cmd_log(args):
     state = require_state()
     audit(state, args.actor, args.event, args.detail or "")
@@ -1240,8 +1301,10 @@ def cmd_end(args):
     state["stage"] = args.status
     state["finished"] = now()
     audit(state, "orchestrator", "PIPELINE_ENDED", args.status)
+    receipt, sha = issue_receipt(state)
     save(state)
     print("pipeline ended: %s" % args.status)
+    print_receipt(receipt, sha)
 
 
 def cmd_reset(args):
@@ -1270,6 +1333,10 @@ def cmd_reset(args):
     trail = common.audit_path()
     if os.path.exists(trail):
         os.replace(trail, dest[:-len(".json")] + "-audit.jsonl")
+    # And so is the receipt that binds them.
+    receipt = cf_receipt.receipt_path()
+    if os.path.exists(receipt):
+        os.replace(receipt, dest[:-len(".json")] + "-receipt.json")
     # So is the derived context index. It is rebuildable, but leaving it behind
     # would hand the NEXT run a set of indices describing the previous one's
     # spec. They would be caught - every index is sha-bound to its sources and
@@ -1342,6 +1409,16 @@ def main():
     s = sub.add_parser("verify-spec")
     s.set_defaults(fn=cmd_verify_spec)
 
+    s = sub.add_parser("receipt", help="(re)issue .crunchflow/receipt.json for this run")
+    s.set_defaults(fn=cmd_receipt)
+
+    s = sub.add_parser("verify-receipt",
+                       help="check a receipt against its trail and the spec (read-only)")
+    s.add_argument("--file", help="a receipt other than .crunchflow/receipt.json")
+    s.add_argument("--trail", help="the trail to check it against "
+                                   "(default .crunchflow/audit.jsonl)")
+    s.set_defaults(fn=cmd_verify_receipt)
+
     s = sub.add_parser("verify-trail",
                        help="check the audit trail's hash chain (read-only)")
     s.add_argument("--file", help="a trail other than .crunchflow/audit.jsonl, "
@@ -1402,7 +1479,8 @@ def main():
 
     args = p.parse_args()
 
-    read_only = ("show", "timings", "verify-spec", "verify-trail", "commands", "budgets")
+    read_only = ("show", "timings", "verify-spec", "verify-trail", "verify-receipt",
+                 "commands", "budgets")
     if args.cmd in read_only:  # read-only: no lock needed
         args.fn(args)
         return

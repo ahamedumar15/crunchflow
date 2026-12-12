@@ -19,7 +19,8 @@ Setup: resolve the Python launcher (`python`, `python3`, `py -3` — on Windows 
    - what actually changed, file by file,
    - **every denied write, and why** — if the hook refused something, the human should hear about it rather than discover it later,
    - any scope grants used, with the reason given at the time,
-   - a pointer to `dashboard.html` and `.crunchflow/audit.jsonl`.
+   - a pointer to `dashboard.html` and `.crunchflow/audit.jsonl`,
+   - the receipt line `govern-end` printed: `.crunchflow/receipt.json` binds the session's scope to the trail's hash-chain head, and `cf_state.py verify-receipt` checks it.
 
 5. **Archive when asked.** `CF reset` files the state and its trail under `.crunchflow/archive/` so the next session starts clean. The audit trail is archived beside the state it explains, never discarded.
 
