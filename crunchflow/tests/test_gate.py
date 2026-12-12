@@ -6,6 +6,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from helpers import (TAMPERED_SPEC, audit_entries, bash_gate, cf, decision,
@@ -398,9 +399,9 @@ class GateTest(unittest.TestCase):
 
     def test_an_unresolvable_cd_refuses_a_relative_write_during_a_run(self):
         self.qa_stage()
-        for command in ("D=src; cd $D && echo pwned > app.py",
-                        "cd ~ && echo x > notes.txt",
-                        "cd && echo x > notes.txt"):
+        for command in ("cd $D && echo pwned > app.py",
+                        "cd `echo src` && echo pwned > app.py",
+                        'cd "$(pwd)/src" && echo pwned > app.py'):
             r = bash_gate(self.cwd, command)
             self.assertEqual(decision(r), "deny", command)
             self.assertIn("cannot resolve", r.stdout)
@@ -436,6 +437,91 @@ class GateTest(unittest.TestCase):
         self.assertEqual(decision(bash_gate(self.cwd, "cd $D && echo x > app.py")), "allow")
         cf(self.cwd, "govern", "--intent", "explore")
         self.assertEqual(decision(bash_gate(self.cwd, "cd $D && echo x > app.py")), "allow")
+
+    def test_cd_into_home_resolves_from_the_environment(self):
+        self.qa_stage()
+        home = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, home, True)
+        with mock.patch.dict(os.environ, {"HOME": home}):
+            for command in ("cd ~ && echo x > notes.txt", "cd && echo x > notes.txt",
+                            "echo x > ~/notes.txt", "echo x > $HOME/notes.txt"):
+                self.assertEqual(decision(bash_gate(self.cwd, command)), "allow",
+                                 "false positive: %s" % command)
+        with mock.patch.dict(os.environ, {"HOME": self.cwd}):
+            self.assertEqual(decision(bash_gate(self.cwd, "cd ~/src && echo x > app.py")),
+                             "deny")
+
+    # -- the variable class: a target is judged by what it expands to --------
+
+    def test_a_variable_target_is_judged_by_its_value(self):
+        self.qa_stage()
+        for command in (
+                "F=src/app.py; echo pwned > $F",
+                'F=src/app.py; echo pwned > "$F"',
+                "F=src/app.py; echo pwned > ${F}",
+                "D=src; echo pwned > $D/app.py",
+                "D=src F=$D/app.py; tee $F < /dev/null",
+                "export F=src/app.py; rm -f $F",
+                "declare -x F=src/app.py; rm -f $F",
+                "F=src; F+=/app.py; rm -f $F",
+                'F="notes.md src/app.py"; rm -f $F',
+                "IFS=:; F=notes.md:src/app.py; rm -f $F",
+                "F=src/app.py; true || F=notes.md; echo pwned > $F",
+                "F=src/app.py; F=notes.md | true; echo pwned > $F",
+                "F=src/app.py; (F=notes.md); echo pwned > $F",
+                "F=src/app.py; F=notes.md & echo pwned > $F",
+                "for f in docs/x.md src/app.py; do echo pwned > $f; done",
+                "W=rm; $W src/app.py",
+                "F=src/app.py; cp /dev/null $F",
+                "F=src/app.py; sed -i s/a/b/ $F",
+                "F=src/app.py; git checkout -- $F",
+                "F=src/app.py; python -c \"open('$F','w').write('x')\"",
+                "F=src/app.py bash -c 'echo pwned > $F'",
+                'eval "F=src/app.py"; echo pwned > $F',
+                "if rm src/app.py; then :; fi",
+                "while rm src/app.py; do :; done"):
+            self.assertEqual(decision(bash_gate(self.cwd, command)), "deny", command)
+
+    def test_an_unresolvable_target_is_refused_during_a_run(self):
+        self.qa_stage()
+        for command in ("echo pwned > $F",
+                        "echo pwned > $(echo src/app.py)",
+                        'echo pwned > "$(echo src/app.py)"',
+                        "echo pwned > `echo src/app.py`",
+                        "rm -f $1",
+                        "echo pwned > ${F%.txt}.py",
+                        "A=(src/app.py); echo pwned > $A",
+                        "read F <<< src/app.py; echo pwned > $F",
+                        "printf -v F src/app.py; echo pwned > $F",
+                        "declare -l F=SRC/APP.PY; echo pwned > $F",
+                        "true && F=notes.md; echo pwned > $F",
+                        "for f; do echo pwned > $f; done"):
+            r = bash_gate(self.cwd, command)
+            self.assertEqual(decision(r), "deny", command)
+            self.assertIn("cannot", r.stdout, command)
+        self.assertIn("write target unresolvable",
+                      " ".join(e.get("detail", "") for e in audit_entries(self.cwd)))
+
+    def test_variables_do_not_cost_legitimate_work(self):
+        self.qa_stage()
+        for command in ("F=docs/notes.md; echo x > $F",
+                        "OUT=/tmp/out.txt; python -m pytest > $OUT",
+                        "F=docs/notes.md; F=src/app.py true; echo x > $F",
+                        "for f in docs/a.md docs/b.md; do echo x > $f; done",
+                        "echo $F > /tmp/out.txt",
+                        "F=src/app.py; cat $F > /tmp/copy.txt"):
+            self.assertEqual(decision(bash_gate(self.cwd, command)), "allow",
+                             "false positive: %s" % command)
+
+    def test_an_unresolvable_target_is_free_when_nothing_is_enforced(self):
+        self.assertEqual(decision(bash_gate(self.cwd, "echo x > $F")), "allow")
+        cf(self.cwd, "govern", "--intent", "explore")
+        self.assertEqual(decision(bash_gate(self.cwd, "echo x > $(mktemp)")), "allow")
+
+    def test_a_developer_can_write_its_scope_through_a_variable(self):
+        self.start_build()
+        self.assertEqual(decision(bash_gate(self.cwd, "F=src/app.py; echo x >> $F")), "allow")
+        self.assertEqual(decision(bash_gate(self.cwd, "F=src/other.py; echo x > $F")), "deny")
 
     def test_a_scoped_session_holds_through_cd(self):
         cf(self.cwd, "govern", "--intent", "x", "--scope", "src/api")

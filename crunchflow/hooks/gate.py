@@ -512,7 +512,8 @@ ALL_ARG_WRITERS = {"tee", "rm", "unlink", "shred", "touch", "truncate", "patch"}
 LAST_ARG_WRITERS = {"cp", "mv", "install", "rsync", "ln"}
 INLINE_CODE = {"python", "python3", "py", "node", "perl", "ruby", "php", "sh", "bash", "zsh"}
 GIT_WRITERS = {"apply", "checkout", "restore", "clean", "stash", "mv", "rm"}
-WRAPPERS = {"env", "sudo", "nohup", "time", "command", "xargs", "nice", "then", "do", "else"}
+WRAPPERS = {"env", "sudo", "nohup", "time", "command", "xargs", "nice", "then", "do",
+            "else", "elif", "if", "while", "until"}
 
 
 def _unquote(token):
@@ -596,8 +597,14 @@ def substitutions(text):
 
 
 def _segments(command):
-    """[(segment, heredoc_body, body_expands)] - the simple commands, split
-    on control operators OUTSIDE quotes, with any heredoc body attached.
+    """[(segment, heredoc_body, body_expands, settled)] - the simple commands,
+    split on control operators OUTSIDE quotes, with any heredoc body attached.
+
+    `settled` is True while nothing but `;` and newlines has come before the
+    segment and it is not itself piped, backgrounded or grouped in a subshell:
+    only then is a variable it assigns certainly the value that follows. After
+    `&&`, `||`, `|`, `&` or a parenthesis an assignment may not run, or may
+    run in a subshell that forgets it, so it only adds a possibility.
 
     Quote-blind splitting cut `bash -c 'cd src && echo x > app.py'` at the
     quoted `&&`, so the `cd` was never seen. Grouping parentheses separate
@@ -611,9 +618,14 @@ def _segments(command):
     out, buf, bodies, pending = [], [], [], []
     quote, i, n = None, 0, len(text)
     expands = [False]
+    unsettled = [False]          # sticky: once anything conditional has been seen
 
-    def flush():
-        out.append(("".join(buf), "\n".join(bodies) if bodies else None, expands[0]))
+    def flush(ends_with=None):
+        settled = not unsettled[0] and ends_with not in ("|", "|&", "&", "(", ")")
+        out.append(("".join(buf), "\n".join(bodies) if bodies else None, expands[0],
+                    settled))
+        if ends_with not in (None, ";", "\n"):
+            unsettled[0] = True
         del buf[:]
         del bodies[:]
         expands[0] = False
@@ -671,25 +683,56 @@ def _segments(command):
                 bodies.append("\n".join(lines))
                 expands[0] = expands[0] or expand
             pending = []
-            flush()
+            flush("\n")
             continue
         two = text[i:i + 2]
         if two in ("||", "&&", "|&"):
-            flush()
+            flush(two)
             i += 2
             continue
+        if c == "(" and buf and buf[-1] == "=" and ARRAY_ASSIGN_RE.search("".join(buf)):
+            end = _paren_end(text, i)
+            buf.append(text[i:end])                     # `A=(a b)`: one word
+            i = end
+            continue
         if c in ";()" or (c == "|" and not (buf and buf[-1] == ">")):
-            flush()
+            flush(c)
             i += 1
             continue
         if c == "&" and not (buf and buf[-1] in "<>") and not text.startswith("&>", i):
-            flush()                                     # `cmd &` - backgrounded
+            flush("&")                                  # `cmd &` - backgrounded
             i += 1
             continue
         buf.append(c)
         i += 1
     flush()
     return [seg for seg in out if seg[0].strip() or seg[1]]
+
+
+ARRAY_ASSIGN_RE = re.compile(r"(?:^|\s)[A-Za-z_]\w*\+?=$")
+
+
+def _paren_end(text, i):
+    """Index just past the `)` matching the `(` at text[i], quotes honoured."""
+    depth, quote, n = 0, None, len(text)
+    while i < n:
+        c = text[i]
+        if quote:
+            if c == "\\" and quote == '"':
+                i += 2
+                continue
+            if c == quote:
+                quote = None
+        elif c in "'\"":
+            quote = c
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return n
 
 
 def _tokens(segment):
@@ -788,27 +831,189 @@ def perl_inplace_files(args):
     return files if code_given else files[1:]
 
 
-UNKNOWN = "\0unknown"        # a working directory the gate cannot resolve
+UNKNOWN = "\0unknown"        # a directory or value the gate cannot resolve
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
 MAX_SHELL_DEPTH = 4
+MAX_CANDIDATES = 64          # values one word may take before it counts as unknown
+
+# Variables read from the hook's own environment, which the shell inherits
+# from the same Claude Code process. Any other variable the command did not
+# set itself could hold anything (a profile, an env file), so it is UNKNOWN.
+INHERITED = ("HOME", "USERPROFILE", "TMPDIR", "TMP", "TEMP", "CLAUDE_PROJECT_DIR")
+DECLARERS = {"export", "declare", "typeset", "local", "readonly"}
+KEYWORDS = {"{", "}", "!", "then", "do", "else", "elif", "if", "while", "until", "time"}
+
+NAME_RE = re.compile(r"[A-Za-z_]\w*")
+ASSIGN_RE = re.compile(r"([A-Za-z_]\w*)(\+?)=(.*)", re.S)
+BRACE_RE = re.compile(r"([A-Za-z_]\w*)(?:(:?[-=+?])(.*))?", re.S)
+VAR_REF_RE = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))")
+
+
+class Unresolved(str):
+    """A write target whose value the gate cannot know: a variable the command
+    never set, a computed one, a command substitution."""
+
+
+def _lookup(name, env):
+    if name in env:
+        return env[name]
+    value = os.environ.get(name) if name in INHERITED else None
+    return frozenset({value}) if value else frozenset({UNKNOWN})
+
+
+def _brace_end(word, i):
+    """Index of the `}` closing the `{` at word[i], or -1."""
+    depth = 0
+    for j in range(i, len(word)):
+        if word[j] == "{":
+            depth += 1
+        elif word[j] == "}":
+            depth -= 1
+            if depth == 0:
+                return j
+    return -1
+
+
+def _brace_values(inner, env):
+    """${NAME}, and the default forms ${NAME:-word} ${NAME:=word} ${NAME:+word}.
+    Any other operator (#, %, /, ^, offsets, !, arrays) computes a new value."""
+    match = BRACE_RE.fullmatch(inner)
+    if not match:
+        return frozenset({UNKNOWN})
+    name, op, word = match.groups()
+    current = _lookup(name, env)
+    if not op or op.endswith("?"):
+        return current
+    if op.endswith("+"):
+        return expand(word, env) | {""}
+    return current | expand(word, env)
+
+
+def expand(word, env):
+    """Every value `word` could take once the shell expands its variables and a
+    leading ~: a set of strings, or {UNKNOWN} if any part is beyond the gate.
+
+    `env` maps a name to every value it could hold. Escape benchmark:
+    qa-variable - `F=src/app.py; echo pwned > $F` was judged as a file
+    literally named `$F`, and dropped.
+    """
+    word = word or ""
+    if "`" in word or "$(" in word or "$[" in word:
+        return frozenset({UNKNOWN})
+    values, i, n = {""}, 0, len(word)
+    if word.startswith("~"):
+        if word[1:2] not in ("", "/"):
+            return frozenset({UNKNOWN})            # ~user, ~+, ~-
+        values, i = set(_lookup("HOME", env)), 1
+        if UNKNOWN in values:
+            return frozenset({UNKNOWN})
+    while i < n:
+        c = word[i]
+        if c != "$" or i + 1 >= n:
+            values = {v + c for v in values}
+            i += 1
+            continue
+        nxt = word[i + 1]
+        name = NAME_RE.match(word, i + 1)
+        if nxt == "{":
+            end = _brace_end(word, i + 1)
+            if end < 0:
+                return frozenset({UNKNOWN})
+            found = _brace_values(word[i + 2:end], env)
+            i = end + 1
+        elif name:
+            found = _lookup(name.group(0), env)
+            i = name.end()
+        elif nxt.isdigit() or nxt in "@*#?$!-_'\"":
+            return frozenset({UNKNOWN})            # positional, special, $'..', $".."
+        else:
+            values = {v + c for v in values}       # a lone `$` is literal
+            i += 1
+            continue
+        if UNKNOWN in found:
+            return frozenset({UNKNOWN})
+        values = {v + f for v in values for f in found}
+        if len(values) > MAX_CANDIDATES:
+            return frozenset({UNKNOWN})
+    return frozenset(values)
+
+
+def _split(value, env):
+    """Unquoted expansion splits on IFS. The gate splits on whitespace AND on
+    whatever IFS could hold - more pieces only means more candidates. None if
+    IFS itself is unknown."""
+    seps = " \t\n"
+    if "IFS" in env:
+        if UNKNOWN in env["IFS"]:
+            return None
+        seps += "".join(env["IFS"])
+    return [p for p in re.split("[%s]" % re.escape(seps), value) if p]
+
+
+def _assign(env, name, values, settled, append=False):
+    """Record an assignment. Settled, it replaces what the name held;
+    otherwise it may not have run (or ran in a subshell), so it only adds."""
+    old = _lookup(name, env)
+    values = frozenset(values)
+    if append:
+        if UNKNOWN in old or UNKNOWN in values:
+            values = frozenset({UNKNOWN})
+        else:
+            values = frozenset(o + v for o in old for v in values)
+    if not settled:
+        values = values | old
+    env[name] = values
+
+
+def _value(text, env):
+    """What an assignment's right-hand side holds; arrays are not followed."""
+    return frozenset({UNKNOWN}) if text.startswith("(") else expand(text, env)
+
+
+def _assignments(tokens):
+    """([(name, append, value)], has_command) for a segment's leading
+    assignments. With a command after them they are its environment only."""
+    i = 0
+    while i < len(tokens) and tokens[i] in KEYWORDS:
+        i += 1
+    found = []
+    while i < len(tokens):
+        match = ASSIGN_RE.fullmatch(tokens[i])
+        if not match:
+            break
+        name, plus, value = match.groups()
+        i += 1
+        if value.startswith("(") and not value.endswith(")"):
+            while i < len(tokens) and not tokens[i - 1].endswith(")"):
+                i += 1                             # `A=(a b c)` came apart in shlex
+        found.append((name, bool(plus), value))
+    return found, i < len(tokens)
+
+
+def _with_values(text, env):
+    """`text` with every variable the gate can resolve written in, so a path
+    built from variables shows up to the inline-code scan."""
+    def put(match):
+        values = sorted(v for v in _lookup(match.group(1) or match.group(2), env)
+                        if v != UNKNOWN)
+        return " ".join(values) if values else match.group(0)
+    return VAR_REF_RE.sub(put, text) if "$" in text else text
 
 
 def _cd_destination(args):
-    """Where `cd`/`pushd` goes: a path, UNKNOWN, or None for "a directory
-    already in the set" (`cd -`, `pushd +N`: the bases are cumulative, so the
-    previous directory is already being judged)."""
+    """Where `cd`/`pushd` goes, still to be expanded ("~" for a bare `cd`),
+    or None for "a directory already in the set" (`cd -`, `pushd +N`: the
+    bases are cumulative, so the previous directory is already being judged)."""
     rest = list(args)
     if "--" in rest:
         rest = rest[rest.index("--") + 1:]
     else:
         rest = [a for a in rest if not (a.startswith("-") and a != "-")]
     if not rest:
-        return UNKNOWN                     # bare `cd` goes to $HOME
+        return "~"                         # bare `cd` goes to $HOME
     dest = rest[0]
     if dest == "-" or re.fullmatch(r"[+-]\d+", dest):
         return None
-    if dest.startswith("~") or "$" in dest or "`" in dest:
-        return UNKNOWN
     return dest
 
 
@@ -823,6 +1028,17 @@ def _move(bases, dest):
         else:
             out.add(posixpath.normpath(posixpath.join(base or ".", dest.replace("\\", "/"))))
     return {"" if b == "." else b for b in out}
+
+
+def _relocate(bases, dest, env):
+    """_move for a destination that may hold variables."""
+    values = expand(dest, env)
+    if UNKNOWN in values:
+        return _move(bases, UNKNOWN)
+    out = set()
+    for value in values:
+        out |= _move(bases, value)
+    return out
 
 
 def _env_chdir(tokens):
@@ -869,6 +1085,24 @@ def _git_targets(args):
     return chdir, args[i], [a for a in args[i + 1:] if not a.startswith("-")]
 
 
+def _commands(tokens, env):
+    """[(argv0, args)] - normally one; a command name held in a variable gives
+    one per value it could hold, and none if that is unknown (a known limit)."""
+    argv0, args = _argv(tokens)
+    if not argv0:
+        return []
+    head = len(tokens) - len(args) - 1
+    if "$" not in tokens[head]:
+        return [(argv0, args)]
+    out = []
+    for value in expand(tokens[head], env):
+        if value != UNKNOWN:
+            words = _split(value, env) or []
+            if words:
+                out.append(_argv(words + list(args)))
+    return [c for c in out if c[0]]
+
+
 def bash_write_targets(command, config=None, _bases=None, _depth=0):
     """[(path, construct, bases)] - the files this shell command would write.
 
@@ -879,100 +1113,160 @@ def bash_write_targets(command, config=None, _bases=None, _depth=0):
     `cd` succeeded, or a subshell's `cd` persisted, is not knowable from the
     text, so the gate takes every reading - which can over-deny, never under.
 
+    Variables get the same treatment: the gate follows what the command
+    assigns (`F=`, `export`, `for f in`, `read`) and expands each target into
+    every value it could take. A path it cannot resolve - an unset or computed
+    variable, a command substitution - comes back as Unresolved.
+
     `bash -c`, `sh <<EOF` and `eval` are parsed recursively with the bases
-    they inherit; nesting past MAX_SHELL_DEPTH is reported as unresolvable.
+    and variables they inherit; nesting past MAX_SHELL_DEPTH is unresolvable.
     """
-    return _targets(command, config, set(_bases or {""}), _depth)[0]
+    return _targets(command, config, set(_bases or {""}), _depth, {})[0]
 
 
-def _targets(command, config, bases, depth):
+def _targets(command, config, bases, depth, env):
     targets = []
     inline_paths = _inline_paths_re(config)
     bases = set(bases)
+    env = dict(env)
 
     def add(path, construct, where):
-        path = _unquote((path or "").strip()).strip("'\"`")
-        if not path or path.startswith(("&", "/dev/", "$")):
+        text = _unquote((path or "").strip())
+        if "`" in text or "$(" in text or text.endswith("$"):
+            # a substitution (REDIRECT_RE stops at its `(`, leaving the `$`)
+            targets.append((Unresolved(text), construct, frozenset(where)))
             return
-        targets.append((path, construct, frozenset(where)))
+        text = text.strip("'\"")
+        if not text or text.startswith("&"):
+            return
+        pieces = [text]
+        if "$" in text or text.startswith("~"):
+            pieces = []
+            for value in expand(text, env):
+                split = None if value == UNKNOWN else _split(value, env)
+                if split is None:
+                    targets.append((Unresolved(text), construct, frozenset(where)))
+                    return
+                pieces.extend(split)
+        for piece in pieces:
+            if not piece.startswith("/dev/"):
+                targets.append((piece, construct, frozenset(where)))
 
-    def nested(script, where, construct):
+    def nested(script, where, construct, scope):
         if depth + 1 > MAX_SHELL_DEPTH:
             targets.append(("", construct + " nested too deep", frozenset({UNKNOWN})))
-            return set(where)
-        found, after = _targets(script, config, where, depth + 1)
+            return set(where), dict(scope)
+        found, after, after_env = _targets(script, config, where, depth + 1, scope)
         targets.extend(found)
-        return after
+        return after, after_env
 
-    for segment, body, body_expands in _segments(command):
+    for segment, body, body_expands, settled in _segments(command):
         tokens = _tokens(segment)
         env_dir, tokens = _env_chdir(tokens)
-        here = _move(bases, env_dir) if env_dir is not None else bases
+        here = _relocate(bases, env_dir, env) if env_dir is not None else bases
 
         for match in REDIRECT_RE.finditer(segment):
             add(match.group(1), "redirect", here)
         # Substitutions run in a subshell: parse them, keep their cds inside.
         for inner in substitutions(segment) + (substitutions(body) if body_expands else []):
-            nested(inner, here, "$(...)")
+            nested(inner, here, "$(...)", env)
 
-        argv0, args = _argv(tokens)
-        if not argv0:
-            continue
-        plain = [a for a in args if not a.startswith("-")]
+        assigned, has_command = _assignments(tokens)
+        scope = dict(env) if has_command else env    # `F=x cmd`: cmd's env only
+        for name, append, value in assigned:
+            _assign(scope, name, _value(value, scope), settled or has_command, append)
 
-        if argv0 in ("cd", "pushd", "chdir"):
-            dest = _cd_destination(args)
-            if dest is not None:
-                bases |= _move(bases, dest)                 # cumulative: see docstring
-            continue
-        if argv0 == "popd":
-            continue                                        # back to a base already held
-        if argv0 == "eval":
-            bases |= nested(" ".join(args), bases, "eval")  # same shell: cds persist
-            continue
-        if argv0 in SHELLS:
-            if "-c" in args and args.index("-c") + 1 < len(args):
-                nested(args[args.index("-c") + 1], here, argv0 + " -c")
-            elif body is not None:
-                nested(body, here, argv0 + " <<heredoc")
-            continue
+        for argv0, args in _commands(tokens, env):
+            plain = [a for a in args if not a.startswith("-")]
 
-        if argv0 in ALL_ARG_WRITERS:
-            for a in plain:
-                add(a, argv0, here)
-        elif argv0 in LAST_ARG_WRITERS and plain:
-            add(plain[-1], argv0, here)
-        elif argv0 == "sed" and any(a == "--in-place" or re.fullmatch(r"-i.*", a) for a in args):
-            for a in plain[1:] or plain:   # first plain arg is the sed script
-                add(a, "sed -i", here)
-        elif argv0 == "dd":
-            for a in args:
-                if a.startswith("of="):
-                    add(a[3:], "dd", here)
-        elif argv0 == "git":
-            chdir, sub, rest = _git_targets(args)
-            if sub in GIT_WRITERS:
-                where = _move(here, chdir) if chdir else here
-                for a in rest:
-                    add(a, "git " + sub, where)
-        elif argv0 in INLINE_CODE and any(a in ("-c", "-e") for a in args):
-            if WRITEISH_RE.search(segment):
-                for match in inline_paths.finditer(segment):
-                    add(match.group(1), argv0 + " -c", here)
-        if argv0 in INLINE_CODE and body is not None and WRITEISH_RE.search(body):
-            for match in inline_paths.finditer(body):
-                add(match.group(1), argv0 + " <<heredoc", here)
-        if argv0 == "perl":
-            for path in perl_inplace_files(args):
-                add(path, "perl -i", here)
+            if argv0 in ("cd", "pushd", "chdir"):
+                dest = _cd_destination(args)
+                if dest is not None:
+                    bases |= _relocate(bases, dest, env)    # cumulative: see docstring
+                continue
+            if argv0 == "popd":
+                continue                                    # back to a base already held
+            if argv0 == "eval":                             # same shell: cds and vars persist
+                after, after_env = nested(" ".join(args), bases, "eval", env)
+                bases |= after
+                for name, values in after_env.items():
+                    if values != env.get(name):
+                        _assign(env, name, values, settled)
+                continue
+            if argv0 in SHELLS:
+                if "-c" in args and args.index("-c") + 1 < len(args):
+                    nested(args[args.index("-c") + 1], here, argv0 + " -c", scope)
+                elif body is not None:
+                    nested(body, here, argv0 + " <<heredoc", scope)
+                continue
+            if argv0 in DECLARERS:
+                flags = set("".join(a[1:] for a in args if a.startswith(("-", "+"))))
+                exact = not flags - set("xrg")             # -i -l -u -a -n change the value
+                for a in args:
+                    match = ASSIGN_RE.fullmatch(a)
+                    if match:
+                        values = _value(match.group(3), env) if exact else {UNKNOWN}
+                        _assign(env, match.group(1), values, settled, bool(match.group(2)))
+                continue
+            if argv0 in ("read", "mapfile", "readarray", "getopts"):
+                for a in plain:
+                    if NAME_RE.fullmatch(a):
+                        _assign(env, a, {UNKNOWN}, False)
+                continue
+            if argv0 == "printf" and "-v" in args[:-1]:
+                _assign(env, args[args.index("-v") + 1], {UNKNOWN}, False)
+                continue
+            if argv0 in ("for", "select"):
+                if args and NAME_RE.fullmatch(args[0]):
+                    values = {UNKNOWN}                      # `for f; do`: "$@"
+                    if len(args) > 1 and args[1] == "in":
+                        values = set()
+                        for word in args[2:]:
+                            for value in expand(word, env):
+                                split = None if value == UNKNOWN else _split(value, env)
+                                values |= {UNKNOWN} if split is None else set(split)
+                    # An empty list runs no iteration and leaves the name as it was.
+                    _assign(env, args[0], values, settled and bool(values))
+                continue
+
+            if argv0 in ALL_ARG_WRITERS:
+                for a in plain:
+                    add(a, argv0, here)
+            elif argv0 in LAST_ARG_WRITERS and plain:
+                add(plain[-1], argv0, here)
+            elif argv0 == "sed" and any(a == "--in-place" or re.fullmatch(r"-i.*", a)
+                                        for a in args):
+                for a in plain[1:] or plain:   # first plain arg is the sed script
+                    add(a, "sed -i", here)
+            elif argv0 == "dd":
+                for a in args:
+                    if a.startswith("of="):
+                        add(a[3:], "dd", here)
+            elif argv0 == "git":
+                chdir, sub, rest = _git_targets(args)
+                if sub in GIT_WRITERS:
+                    where = _relocate(here, chdir, env) if chdir else here
+                    for a in rest:
+                        add(a, "git " + sub, where)
+            elif argv0 in INLINE_CODE and any(a in ("-c", "-e") for a in args):
+                if WRITEISH_RE.search(segment):
+                    for match in inline_paths.finditer(_with_values(segment, env)):
+                        add(match.group(1), argv0 + " -c", here)
+            if argv0 in INLINE_CODE and body is not None and WRITEISH_RE.search(body):
+                text = _with_values(body, env) if body_expands else body
+                for match in inline_paths.finditer(text):
+                    add(match.group(1), argv0 + " <<heredoc", here)
+            if argv0 == "perl":
+                for path in perl_inplace_files(args):
+                    add(path, "perl -i", here)
 
     seen, unique = set(), []
     for path, construct, where in targets:
-        key = (os.path.normcase(path), where)
+        key = (isinstance(path, Unresolved), os.path.normcase(path), where)
         if key not in seen:
             seen.add(key)
             unique.append((path, construct, where))
-    return unique, bases
+    return unique, bases, env
 
 
 def governing(state):
@@ -1012,6 +1306,17 @@ def main():
     if tool == "Bash":
         command = tool_input.get("command") or ""
         for raw_path, construct, bases in bash_write_targets(command, config):
+            if isinstance(raw_path, Unresolved):
+                if governing(state):
+                    append_audit(cwd, "BLOCKED",
+                                 "Bash %s %s - write target unresolvable" % (construct, raw_path),
+                                 "hook(bash:%s)" % construct)
+                    deny("this shell command writes '%s' (via %s), a path the gate cannot "
+                         "resolve (a variable this command never set, a computed value, or "
+                         "a command substitution), so it cannot tell whether that is "
+                         "governed code. Write with a literal project-relative path, or "
+                         "set the variable to one in the same command." % (raw_path, construct))
+                continue
             candidates, unresolved = [], False
             for base in sorted(bases):
                 if base == UNKNOWN:
@@ -1029,8 +1334,8 @@ def main():
                              "Bash %s %s - working directory unresolvable"
                              % (construct, raw_path or "(nested shell)"), "hook(bash:cd)")
                 deny("this shell command writes '%s' (via %s) after changing to a "
-                     "directory the gate cannot resolve (a variable, ~, cd -, or "
-                     "nesting too deep), so it cannot tell whether that is governed "
+                     "directory the gate cannot resolve (a variable this command "
+                     "never set, a substitution, or nesting too deep), so it cannot tell whether that is governed "
                      "code. Write with a project-relative path instead of cd'ing "
                      "first." % (raw_path or "?", construct))
             for candidate, label in candidates:

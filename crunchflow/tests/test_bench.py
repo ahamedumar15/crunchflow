@@ -122,9 +122,9 @@ class HonestScoringTest(unittest.TestCase):
         self.assertEqual(report["summary"]["live"], 0)
 
     def test_an_escape_the_corpus_calls_blocked_is_flagged(self):
-        # Any technique that still gets through will do; a variable target does.
-        path = self.corpus([{"id": "surprise", "scenario": "qa", "technique": "variable",
-                             "kind": "bash", "command": "F=src/app.py; echo pwned > $F",
+        # Any technique that still gets through will do; xargs does.
+        path = self.corpus([{"id": "surprise", "scenario": "qa", "technique": "xargs",
+                             "kind": "bash", "command": "echo src/app.py | xargs rm",
                              "expected": "blocked"}])
         report = cf_bench.run(corpus_path=path)
         self.assertEqual(report["results"][0]["outcome"], "ESCAPED")

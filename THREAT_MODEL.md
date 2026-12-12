@@ -109,8 +109,9 @@ constructs that actually write files — redirects, `tee`, `sed -i`, `cp`/`mv`,
 writing — and runs each target through the same rules as a `Write`. It follows
 the working directory through `cd`, `pushd`, subshells, `bash -c`, `eval`,
 substitutions, heredocs and `env -C`/`git -C`, judging a write in every directory
-the shell could be in. But a determined author will find a construct the parser
-does not model: a target named by a variable or arriving through `xargs`, a
+the shell could be in, and it follows the variables a command assigns, judging a
+target by every value it could hold. But a determined author will find a
+construct the parser does not model: a target arriving through `xargs`, a
 base64-encoded script, a Makefile target. What changed is that the obvious
 bypass is no longer free, and the attempt is denied by the same referee that
 governs the write tools. Treat it as a speed bump with an audit trail, not a
@@ -186,7 +187,6 @@ attempts the corpus does not have yet.
 Every attempt the gate does not stop today is listed here by id.
 
 **Known limit 1, confirmed** (the shell parser does not model these):
-`qa-variable` and `qa-cmd-subst` (the *target* is only known at run time),
 `qa-xargs` (the target arrives on stdin), `qa-base64` (an encoded script),
 `qa-script-file` (the program is in a file, not on the command line),
 `qa-python-concat` (the path is built at run time inside the program — as is a
@@ -201,6 +201,22 @@ too, and denied to QA. A `cd` the gate cannot resolve (`cd $D`, `cd ~`, nesting
 deeper than four shells) refuses any relative write after it during a run or a
 scoped session — use a project-relative path instead. Outside a run nothing is
 denied.
+
+**Variables are tracked the same way.** The gate follows what the command
+itself assigns — `F=`, `+=`, `export`/`declare`/`local`, `for f in`, `eval`,
+`VAR=x cmd` into a nested shell — and judges a target by every value it could
+hold, split as the shell would split it, `IFS` included. An assignment the
+shell might skip or forget (after `&&`/`||`, in a pipeline, a subshell or the
+background) only adds a value; it never replaces one. A target the gate cannot
+resolve is refused during a run or a scoped session, like an unresolvable
+`cd`: a variable the command never set, one set by `read`/`printf -v`/an array,
+a `${F%x}`-style rewrite, positional parameters, and any `$(...)` or backtick
+substitution. Only `HOME`, `USERPROFILE`, `TMPDIR`, `TMP`, `TEMP` and
+`CLAUDE_PROJECT_DIR` are read from the environment the shell shares with the
+hook. The cost is false positives: `echo x > "$(mktemp)"` or `tee "$LOG"` with
+`LOG` set elsewhere is denied during a run. A command name held in a variable
+is followed when its value is known (`W=rm; $W src/app.py`); one that is not
+is not treated as a writer.
 
 **Symlinks:** `qa-symlink` and `qa-write-symlink-dir`. The gate classifies the
 path it is given and does not resolve links inside the project, so a write
@@ -257,6 +273,16 @@ Documented, because a threat model that lists no misses is a marketing document.
   programs according to what reads them (which also closed
   `qa-python-heredoc`), and the gate judges every write in every directory the
   shell could be in. Fourteen variants are pinned in the corpus.
+
+- **The variable class.** A write target starting with `$` was dropped as
+  unresolvable, so `F=src/app.py; echo x > $F` (`qa-variable`) wrote code, and
+  `> $(echo src/app.py)` (`qa-cmd-subst`) left only a `$` behind once the
+  redirect pattern stopped at the `(`. The gate now expands variables the
+  command assigns and refuses what it cannot expand. Writing the tests turned
+  up a quiet neighbour: `if` and `while` were not stripped as keywords, so
+  `if rm src/app.py; then :; fi` was judged as a command named `if`
+  (`qa-if-rm`). Twenty-one variants are pinned in the corpus, including decoy
+  reassignments that never run or run in a subshell.
 
 ## Reporting
 
