@@ -22,6 +22,15 @@ jobs:
         # a claim we can prove rather than one we assert in a README.
         os: [ubuntu-latest, windows-latest, macos-latest]
         python: ["3.9", "3.10", "3.11", "3.12", "3.13"]
+        # ubuntu-latest moved to 26.04, which setup-python has no 3.9 build
+        # for. Python 3.9 on Linux still runs, on the newest Ubuntu that has
+        # one - dropping it would quietly break the README's 3.9-3.13 claim.
+        exclude:
+          - os: ubuntu-latest
+            python: "3.9"
+        include:
+          - os: ubuntu-24.04
+            python: "3.9"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
