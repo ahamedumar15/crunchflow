@@ -68,18 +68,115 @@ def write_record(record):
         json.dump(record, f, indent=2)
 
 
-def candidate_lines(lines):
-    """Indexes of lines a mutation can apply to (skip comments/blanks/imports)."""
-    out = []
-    for i, line in enumerate(lines):
-        stripped = line.strip()
-        if not stripped or stripped.startswith(("#", "//", "/*", "*", "import ", "from ")):
+# Token types that are text, not behaviour: a mutant inside one changes what a
+# program SAYS, not what it does, and a suite that fails to notice is not a
+# suite that misses bugs. FSTRING_MIDDLE/TSTRING_MIDDLE are the literal parts
+# of an f/t-string; its {expressions} stay code.
+PY_TEXT_TOKENS = {"STRING", "COMMENT", "FSTRING_START", "FSTRING_MIDDLE", "FSTRING_END",
+                  "TSTRING_START", "TSTRING_MIDDLE", "TSTRING_END"}
+HASH_COMMENT_EXTS = (".py", ".rb")
+
+
+def _blank(lines, spans):
+    """`lines` with every (row, col_start, col_end) span replaced by spaces.
+    Lengths are kept, so a match in the blanked text is a column in the real one."""
+    out = [list(line) for line in lines]
+    for row, start, end in spans:
+        for col in range(start, min(end, len(out[row]))):
+            if out[row][col] != "\n":
+                out[row][col] = " "
+    return ["".join(chars) for chars in out]
+
+
+def _python_text_spans(lines):
+    import io
+    import tokenize
+    spans = []
+    tokens = tokenize.generate_tokens(io.StringIO("".join(lines)).readline)
+    for tok in tokens:
+        if tokenize.tok_name.get(tok.type) not in PY_TEXT_TOKENS:
             continue
-        for pat, _rep, _desc in MUTATIONS:
-            if re.search(pat, line):
-                out.append(i)
+        (srow, scol), (erow, ecol) = tok.start, tok.end
+        for row in range(srow - 1, erow):
+            start = scol if row == srow - 1 else 0
+            end = ecol if row == erow - 1 else len(lines[row])
+            spans.append((row, start, end))
+    return spans
+
+
+def _scanned_text_spans(lines, ext):
+    """Strings and comments for the C-like languages (and a Python file that
+    does not tokenize): quotes with backslash escapes, `//`, `/* */`, `#`."""
+    hash_comments = ext in HASH_COMMENT_EXTS
+    spans = []
+    quote, block = None, False
+    for row, line in enumerate(lines):
+        col, start = 0, 0 if (quote or block) else None
+        while col < len(line):
+            ch = line[col]
+            if block:
+                if line.startswith("*/", col):
+                    spans.append((row, start, col + 2))
+                    block, start = False, None
+                    col += 2
+                    continue
+            elif quote:
+                if ch == "\\":
+                    col += 2
+                    continue
+                if ch == quote:
+                    spans.append((row, start, col + 1))
+                    quote, start = None, None
+            elif line.startswith("//", col) and not hash_comments or \
+                    ch == "#" and hash_comments:
+                spans.append((row, col, len(line)))
                 break
+            elif line.startswith("/*", col) and not hash_comments:
+                block, start = True, col
+                col += 2
+                continue
+            elif ch in "'\"`":
+                quote, start = ch, col
+            col += 1
+        if (quote or block) and start is not None:
+            spans.append((row, start, len(line)))
+    return spans
+
+
+def code_view(lines, ext):
+    """`lines` with every string, docstring and comment blanked out."""
+    if ext == ".py":
+        try:
+            return _blank(lines, _python_text_spans(lines))
+        except (SyntaxError, ValueError, IndentationError):
+            pass                                # not valid Python: scan it instead
+    return _blank(lines, _scanned_text_spans(lines, ext))
+
+
+def code_mutations(code_line):
+    """The mutations that match CODE on a line (its text already blanked)."""
+    return [(p, r, d) for p, r, d in MUTATIONS if re.search(p, code_line)]
+
+
+def candidate_lines(lines, ext=".py"):
+    """Indexes of lines a mutation can apply to: an operator in code, never in a
+    string, docstring or comment, and never on an import."""
+    out = []
+    for i, (line, code) in enumerate(zip(lines, code_view(lines, ext))):
+        stripped = line.strip()
+        if not code.strip() or stripped.startswith(("import ", "from ")):
+            continue
+        if code_mutations(code):
+            out.append(i)
     return out
+
+
+def apply_in_code(original, code, pattern, replacement):
+    """`original` with the first CODE match of `pattern` replaced."""
+    m = re.search(pattern, code)
+    if m is None:
+        return original
+    return original[:m.start()] + replacement + original[m.end():]
 
 
 def code_roots(explicit):
@@ -104,6 +201,15 @@ def preferred_files(raw, available):
                 wanted.append(path)
                 break
     return wanted
+
+
+def not_code_files(raw, preferred):
+    """The --files entries that are not among the code files found."""
+    if not raw:
+        return []
+    found = {p.replace(os.sep, "/").lstrip("./") for p in preferred}
+    named = [piece.strip().replace("\\", "/").lstrip("./") for piece in raw.split(",")]
+    return [n for n in named if n and n not in found]
 
 
 def cmd_sabotage(args):
@@ -135,18 +241,27 @@ def cmd_sabotage(args):
     if preferred:
         files = preferred + [f for f in files if f not in preferred]
         scope = "preferred"
+    # Named files that are not code (a test file, a template) cannot be
+    # mutated - mutation tests the suite against the CODE. Say so, rather than
+    # quietly mutating something else and letting the record imply otherwise.
+    not_code = not_code_files(args.files, preferred)
+    if not_code:
+        print("note: --files named %s, which %s not code under %s; mutating code instead."
+              % (", ".join(not_code), "is" if len(not_code) == 1 else "are",
+                 ", ".join(r.replace(os.sep, "/") for r in roots)))
 
     for target in files:
         with open(target, "r", encoding="utf-8") as f:
             lines = f.readlines()
-        cands = candidate_lines(lines)
+        ext = os.path.splitext(target)[1].lower()
+        code = code_view(lines, ext)
+        cands = candidate_lines(lines, ext)
         if not cands:
             continue
         line_no = rng.choice(cands)
         original = lines[line_no]
-        muts = [(p, r, d) for p, r, d in MUTATIONS if re.search(p, original)]
-        pat, rep, desc = rng.choice(muts)
-        mutated = re.sub(pat, rep, original, count=1)
+        pat, rep, desc = rng.choice(code_mutations(code[line_no]))
+        mutated = apply_in_code(original, code[line_no], pat, rep)
         if mutated == original:
             continue
 
@@ -169,6 +284,9 @@ def cmd_sabotage(args):
                       else "all code (no mutable line in the named files)"
                       if scope == "preferred" else "all code"),
         }
+        if not_code:
+            record["scope"] += " - named but not code under the code roots: %s" \
+                % ", ".join(not_code)
         # Record first. A crash between here and the write leaves a
         # restorable record, which is recoverable; the reverse order leaves
         # sabotaged code with nothing pointing at it, which is not.

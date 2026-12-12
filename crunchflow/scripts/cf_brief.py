@@ -378,12 +378,19 @@ def qa_briefing(base, state, indices):
 
 
 def changed_files(base, qa):
-    """Code files whose sha moved since the last QA pass - the mutation scope."""
+    """Code files whose sha moved since the last QA pass - the mutation scope.
+
+    Code only: the symbols index covers the test roots too, and a heal that
+    only added tests would otherwise brief `sabotage --files tests/...`, which
+    has nothing to mutate. Mutation grades the suite against the code.
+    """
     before = qa.get("code_shas") or {}
+    roots = [r.rstrip("/") for r in common.load_config(base).get("code_roots") or []]
     now = dict((entry["path"], entry["sha256"])
                for entry in (cf_index.load("symbols", base) or {}).get("files") or [])
     return sorted(path for path, digest in now.items()
-                  if before.get(path) != digest)
+                  if before.get(path) != digest
+                  and any(path == r or path.startswith(r + "/") for r in roots))
 
 
 # --- rendering -------------------------------------------------------------

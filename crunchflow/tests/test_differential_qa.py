@@ -136,6 +136,19 @@ class DifferentialQaTest(unittest.TestCase):
         self.assertEqual(data["changed_files"], ["src/app.py"])
         self.assertNotIn("src/store.py", brief(self.cwd, "qa").stdout)
 
+    def test_a_heal_that_changed_only_tests_mutates_the_whole_code_base(self):
+        """todo-app run: a heal that only added tests briefed `sabotage --files
+        tests/test_app.py`. Mutation tests the suite against the code; a test
+        file has nothing to mutate, so the scope must be the code."""
+        self.record("AC-1.1,AC-1.2,AC-2.1,AC-2.2")
+        h.cf(self.cwd, "qa-loop")
+        h.write_doc(self.cwd, "tests/test_app.py", "def test_x():\n    assert 1 == 1\n")
+        self.reindex()
+        self.assertEqual(self.qa_brief()["changed_files"], [])
+        text = brief(self.cwd, "qa").stdout
+        self.assertIn("full scope", text)
+        self.assertNotIn("tests/test_app.py", text)
+
     def test_an_untouched_code_base_narrows_the_mutation_to_nothing(self):
         """Then it widens back to full scope rather than skipping the check."""
         self.record("AC-1.1,AC-1.2,AC-2.1,AC-2.2")
@@ -274,8 +287,11 @@ class ScopedMutationTest(unittest.TestCase):
         h.mutate(self.cwd, "restore")
 
     def test_an_unknown_named_file_is_ignored_not_fatal(self):
-        h.mutate(self.cwd, "sabotage", "--files", "src/does_not_exist.py")
-        self.assertEqual(self.record()["scope"], "all code")
+        r = h.mutate(self.cwd, "sabotage", "--files", "src/does_not_exist.py")
+        scope = self.record()["scope"]
+        self.assertTrue(scope.startswith("all code"), scope)
+        self.assertIn("src/does_not_exist.py", scope, "named, not silently dropped")
+        self.assertIn("src/does_not_exist.py", r.stdout)
         h.mutate(self.cwd, "restore")
 
     def test_the_default_scope_is_unchanged(self):

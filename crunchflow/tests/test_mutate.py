@@ -128,6 +128,84 @@ class MutateTest(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("restore by hand", r.stderr)
 
+    # -- only code is mutated, never text ------------------------------------
+    # todo-app run: three heal loops died on mutants no test could fairly
+    # catch - `True` inside a docstring, `and` inside an error message, `<`
+    # inside an HTML string. A mutant must change what the program DOES.
+
+    def write(self, rel, text):
+        path = os.path.join(self.cwd, *rel.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        return path
+
+    def only(self, rel, text):
+        os.remove(self.target)
+        return self.write(rel, text)
+
+    def test_text_in_strings_docstrings_and_comments_is_never_mutated(self):
+        self.only("src/app.py",
+                  'def delete(x):\n'
+                  '    """Returns True if a row was deleted and False or None."""\n'
+                  '    msg = "title is required and must be a string"\n'
+                  "    page = '<body><h1>a >= b</h1></body>'\n"
+                  '    note = f"{x} - due == today"  # a and b or c\n'
+                  '    raw = """\n'
+                  '    x <= y and z\n'
+                  '    """\n'
+                  '    return msg, page, note, raw\n')
+        r = mutate(self.cwd, "sabotage", "--seed", "1", check=False)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("no mutable line", r.stderr)
+
+    def test_code_beside_a_string_is_mutated_and_the_string_left_alone(self):
+        line = '    return "a and b <= c" if value <= 1 else "x or y"\n'
+        self.only("src/app.py", "def f(value):\n" + line)
+        for seed in range(12):
+            mutate(self.cwd, "sabotage", "--seed", str(seed))
+            mutated = self.record()["mutated"]
+            self.assertIn('"a and b <= c"', mutated, seed)
+            self.assertIn('"x or y"', mutated, seed)
+            self.assertNotEqual(mutated, line.rstrip("\n"), seed)
+            mutate(self.cwd, "restore")
+
+    def test_an_fstring_expression_is_code(self):
+        self.only("src/app.py", 'def f(n):\n    return f"left: {n - 1} - done"\n')
+        mutate(self.cwd, "sabotage", "--seed", "3")
+        self.assertEqual(self.record()["mutated"], '    return f"left: {n + 1} - done"')
+
+    def test_js_strings_templates_and_comments_are_never_mutated(self):
+        self.only("src/app.js",
+                  "const a = 'x && y';\n"
+                  'const b = "p || q";\n'
+                  "const c = `t <= u`;\n"
+                  "// true or false\n"
+                  "/* a == b\n"
+                  "   c != d */\n")
+        r = mutate(self.cwd, "sabotage", "--seed", "1", check=False)
+        self.assertNotEqual(r.returncode, 0, r.stdout)
+        self.assertIn("no mutable line", r.stderr)
+
+    def test_js_code_beside_a_string_is_mutated(self):
+        self.only("src/app.js", "const ok = n >= 2 && s === 'a || b'; // x == y\n")
+        for seed in range(8):
+            mutate(self.cwd, "sabotage", "--seed", str(seed))
+            mutated = self.record()["mutated"]
+            self.assertIn("'a || b'; // x == y", mutated, seed)
+            mutate(self.cwd, "restore")
+
+    # -- --files that are not code -------------------------------------------
+
+    def test_named_files_that_are_not_code_are_reported_not_ignored(self):
+        self.write("tests/test_app.py", "def test_x():\n    assert 1 == 1\n")
+        r = mutate(self.cwd, "sabotage", "--seed", "7", "--files", "tests/test_app.py")
+        self.assertIn("not code", r.stdout)
+        scope = self.record()["scope"]
+        self.assertIn("tests/test_app.py", scope)
+        self.assertIn("not code", scope)
+        self.assertEqual(self.record()["file"], "src/app.py")
+
 
 if __name__ == "__main__":
     unittest.main()
