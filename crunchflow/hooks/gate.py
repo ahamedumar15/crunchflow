@@ -46,6 +46,7 @@ import datetime
 import hashlib
 import json
 import os
+import random
 import re
 import shlex
 import sys
@@ -80,7 +81,7 @@ GENESIS = "0" * 64   # chain format: see scripts/cf_common.py, "the hash chain"
 
 def _audit_lock(path):
     """Best effort, bounded wait; mirrors cf_common._acquire_audit_lock."""
-    deadline = time.time() + 2.0
+    deadline = time.time() + 15.0
     while True:
         try:
             os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
@@ -96,7 +97,7 @@ def _audit_lock(path):
                 pass
             if time.time() >= deadline:
                 return False
-            time.sleep(0.01)
+            time.sleep(random.uniform(0.002, 0.02))
         except OSError:
             return False
 

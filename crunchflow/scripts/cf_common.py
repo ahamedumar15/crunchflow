@@ -15,6 +15,7 @@ import glob
 import hashlib
 import json
 import os
+import random
 import re
 import time
 
@@ -62,7 +63,8 @@ def now():
 CHAIN_FIELD = "prev"
 GENESIS = "0" * 64
 AUDIT_LOCK_BASENAME = "audit.lock"
-AUDIT_LOCK_TIMEOUT = 2.0   # an append holds the lock for milliseconds
+AUDIT_LOCK_TIMEOUT = 15.0  # an append holds it for milliseconds; this is
+                           # only reached if something is genuinely wrong
 AUDIT_LOCK_STALE = 10.0    # older than this, the holder died mid-append
 
 
@@ -91,7 +93,8 @@ def _acquire_audit_lock(path):
                 pass
             if time.time() >= deadline:
                 return False
-            time.sleep(0.01)
+            # Jittered: writers polling in lockstep starve each other.
+            time.sleep(random.uniform(0.002, 0.02))
         except OSError:
             return False
 
