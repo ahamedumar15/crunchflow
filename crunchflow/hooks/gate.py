@@ -2265,6 +2265,17 @@ def _targets(command, config, bases, depth, env):
                             continue                # named at approval: unchanged, or built
                         if config and classify(key, config) == "code":
                             continue                # the app itself: every write to it was judged
+                    # The approved command named a script that did not exist yet
+                    # (`python app.py`), and the build put it under a code root
+                    # (src/app.py), run from there. Same command, same name, and a
+                    # code file every write to which was judged. Only an unbuilt
+                    # name carries over: a script that existed at approval is
+                    # trusted at its own path and nowhere else.
+                    named = casekey(posixpath.normpath(value.replace("\\", "/")))
+                    if key is not None and key != named and named in trusted \
+                            and trusted[named] is None and config \
+                            and classify(key, config) == "code":
+                        continue
                     if text is None:
                         if resolved is None and lang == "exec":
                             continue                # a program installed outside the project

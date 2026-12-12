@@ -733,6 +733,46 @@ class GateTest(unittest.TestCase):
         self.assertEqual(decision(bash_gate(self.cwd, "bash run.sh test")), "deny",
                          "a script changed after approval is read again")
 
+    # A greenfield spec names `python app.py`; the Planner puts the app under a
+    # code root, and the boot runs from there. The app writes its database
+    # through a parameter the gate cannot resolve, so before this rule the
+    # approved boot command was refused (todo-app run, QA loop 4).
+    APP_WRITING_VIA_PARAM = ("import sqlite3, os\n"
+                             "def create_app(db_path):\n"
+                             "    sqlite3.connect(db_path)\n"
+                             "create_app(os.environ.get('TASKS_DB', './tasks.db'))\n")
+
+    def approve_boot(self, boot):
+        cf(self.cwd, "init", "--idea", "x")
+        write_spec(self.cwd, SPEC_BODY.replace("python src/app.py", boot))
+        cf(self.cwd, "set-stage", "awaiting_approval", "--force")
+        cf(self.cwd, "approve")
+        self.stage("qa")
+
+    def test_an_approved_unbuilt_script_is_trusted_where_the_build_put_it(self):
+        self.approve_boot("python app.py")
+        self.assertEqual(read_state(self.cwd)["approved_scripts"], {"app.py": None})
+        self.put("src/app.py", self.APP_WRITING_VIA_PARAM)
+        for command in ("cd src && python app.py", "cd src; python app.py"):
+            self.assertEqual(decision(bash_gate(self.cwd, command)), "allow", command)
+
+    def test_an_approved_unbuilt_name_does_not_trust_a_namesake_outside_code(self):
+        self.approve_boot("python app.py")
+        self.put("tests/qa/app.py", "import os\nos.remove('../../src/app.py')\n")
+        r = bash_gate(self.cwd, "cd tests/qa && python app.py")
+        self.assertEqual(decision(r), "deny", "QA's own app.py is not the app the human approved")
+
+    def test_an_approved_script_that_existed_is_not_matched_by_name_elsewhere(self):
+        cf(self.cwd, "init", "--idea", "x")
+        self.put("app.py", "print('root app')\n")
+        write_spec(self.cwd, SPEC_BODY.replace("python src/app.py", "python app.py"))
+        cf(self.cwd, "set-stage", "awaiting_approval", "--force")
+        cf(self.cwd, "approve")
+        self.stage("qa")
+        self.put("src/app.py", self.APP_WRITING_VIA_PARAM)
+        self.assertEqual(decision(bash_gate(self.cwd, "cd src && python app.py")), "deny",
+                         "only a file that did not exist at approval may be found by name")
+
     # -- python, parsed: targets computed, not pattern-matched ----------------
 
     def py(self, code, *args):
