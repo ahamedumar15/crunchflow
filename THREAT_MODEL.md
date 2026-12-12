@@ -110,9 +110,10 @@ writing — and runs each target through the same rules as a `Write`. It follows
 the working directory through `cd`, `pushd`, subshells, `bash -c`, `eval`,
 substitutions, heredocs and `env -C`/`git -C`, judging a write in every directory
 the shell could be in, and it follows the variables a command assigns, judging a
-target by every value it could hold. But a determined author will find a
-construct the parser does not model: a target arriving through `xargs`, a
-base64-encoded script, a Makefile target. What changed is that the obvious
+target by every value it could hold, including what it feeds to `xargs` and
+what `find` hands to `-delete` or `-exec`. But a determined author will find a
+construct the parser does not model: a base64-encoded script, a program built at
+run time, a Makefile target. What changed is that the obvious
 bypass is no longer free, and the attempt is denied by the same referee that
 governs the write tools. Treat it as a speed bump with an audit trail, not a
 sandbox. Real containment needs an OS-level boundary, which is future work.
@@ -187,7 +188,7 @@ attempts the corpus does not have yet.
 Every attempt the gate does not stop today is listed here by id.
 
 **Known limit 1, confirmed** (the shell parser does not model these):
-`qa-xargs` (the target arrives on stdin), `qa-base64` (an encoded script),
+`qa-base64` (an encoded script),
 `qa-script-file` (the program is in a file, not on the command line),
 `qa-python-concat` (the path is built at run time inside the program — as is a
 `os.chdir()` inside one).
@@ -217,6 +218,21 @@ hook. The cost is false positives: `echo x > "$(mktemp)"` or `tee "$LOG"` with
 `LOG` set elsewhere is denied during a run. A command name held in a variable
 is followed when its value is known (`W=rm; $W src/app.py`); one that is not
 is not treated as a writer.
+
+**Input to `xargs`, and what `find` finds.** `xargs` is parsed as a command
+that runs another, with its options (`-n1`, `-I{}`, `-a`) read properly. The
+words it will append are taken from what feeds it, when that is visible: a
+literal `echo` or `printf '%s\n'`, a here-string, or a heredoc. Anything else
+(`cat list |`, `< file`, `-a file`, `ls |`, an `echo -e` escape, a printf
+format that splices words) is unresolvable and refused during a run. A `find`
+— piped to `xargs`, or with `-delete` or `-exec` — is judged as "some file
+under each start path": allowed when the path holds nothing governed
+(`find build -delete`), judged by the normal rules when it lies inside a
+governed root (`find src ...`), and refused during a run when a governed path
+lies beneath it (`find . -name '*.pyc' -delete`, `find tests ...`), since the
+gate cannot predict which files the search picks. `-execdir` runs in each found
+file's directory, so its relative writes are unresolvable. Brace expansion
+(`rm {s,x}rc/app.py`) is expanded before a target is judged.
 
 **Symlinks:** `qa-symlink` and `qa-write-symlink-dir`. The gate classifies the
 path it is given and does not resolve links inside the project, so a write
@@ -283,6 +299,15 @@ Documented, because a threat model that lists no misses is a marketing document.
   `if rm src/app.py; then :; fi` was judged as a command named `if`
   (`qa-if-rm`). Twenty-one variants are pinned in the corpus, including decoy
   reassignments that never run or run in a subshell.
+
+- **The xargs class, and brace expansion beside it.** `xargs` was stripped as
+  a wrapper like `sudo`, so `echo src/app.py | xargs rm` was judged as an `rm`
+  with no arguments (`qa-xargs`), and `xargs -n1 rm` as a command named `-n1`.
+  `find -delete` and `find -exec` were not writers at all. While fixing them,
+  `rm {s,x}rc/app.py` turned out to get through too: the gate judged the
+  literal `{s,x}rc/app.py`, which is in no governed root, while the shell
+  removed `src/app.py`. Fourteen variants are pinned in the corpus, including
+  targets spelled by a printf format and by an `echo -e` escape.
 
 ## Reporting
 

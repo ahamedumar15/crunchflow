@@ -512,7 +512,7 @@ ALL_ARG_WRITERS = {"tee", "rm", "unlink", "shred", "touch", "truncate", "patch"}
 LAST_ARG_WRITERS = {"cp", "mv", "install", "rsync", "ln"}
 INLINE_CODE = {"python", "python3", "py", "node", "perl", "ruby", "php", "sh", "bash", "zsh"}
 GIT_WRITERS = {"apply", "checkout", "restore", "clean", "stash", "mv", "rm"}
-WRAPPERS = {"env", "sudo", "nohup", "time", "command", "xargs", "nice", "then", "do",
+WRAPPERS = {"env", "sudo", "nohup", "time", "command", "nice", "then", "do",
             "else", "elif", "if", "while", "until"}
 
 
@@ -597,8 +597,10 @@ def substitutions(text):
 
 
 def _segments(command):
-    """[(segment, heredoc_body, body_expands, settled)] - the simple commands,
+    """[(segment, heredoc_body, body_expands, settled, piped)] - the simple commands,
     split on control operators OUTSIDE quotes, with any heredoc body attached.
+
+    `piped` is True when the segment reads the previous one's output (`|`).
 
     `settled` is True while nothing but `;` and newlines has come before the
     segment and it is not itself piped, backgrounded or grouped in a subshell:
@@ -619,11 +621,13 @@ def _segments(command):
     quote, i, n = None, 0, len(text)
     expands = [False]
     unsettled = [False]          # sticky: once anything conditional has been seen
+    piped = [False]
 
     def flush(ends_with=None):
         settled = not unsettled[0] and ends_with not in ("|", "|&", "&", "(", ")")
         out.append(("".join(buf), "\n".join(bodies) if bodies else None, expands[0],
-                    settled))
+                    settled, piped[0]))
+        piped[0] = ends_with in ("|", "|&")
         if ends_with not in (None, ";", "\n"):
             unsettled[0] = True
         del buf[:]
@@ -851,7 +855,197 @@ VAR_REF_RE = re.compile(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))")
 
 class Unresolved(str):
     """A write target whose value the gate cannot know: a variable the command
-    never set, a computed one, a command substitution."""
+    never set, a computed one, a command substitution, input read by xargs."""
+
+
+class Subtree(str):
+    """A write target that is "some file under this path": what `find DIR`
+    hands to `-delete`, `-exec` or `xargs`."""
+
+
+XARG = "\0xargs"            # stands for the arguments xargs or find -exec supply
+XARGS_ARG = set("adEILnPs")  # short options that take an argument
+XARGS_LONG_ARG = {"--arg-file", "--delimiter", "--eof", "--max-lines", "--max-args",
+                  "--max-procs", "--max-chars", "--process-slot-var"}
+HERESTRING_RE = re.compile(r"""<<<\s*("[^"]*"|'[^']*'|[^\s;&|<>()]+)""")
+STDIN_FILE_RE = re.compile(r"""(?:^|[\s;&|(])\d*<(?![<(&])""")
+FIND_ACTIONS = ("-exec", "-execdir", "-ok", "-okdir")
+
+
+def _braces(word):
+    """Brace expansion: `{a,b}` and `{1..3}`/`{a..c}`, every alternative, or
+    None past MAX_CANDIDATES. `rm {s,x}rc/app.py` is `rm src/app.py xrc/app.py`.
+    """
+    out, todo = [], [word]
+    while todo:
+        w = todo.pop()
+        found = None
+        for i, c in enumerate(w):
+            if c == "{" and not w[i + 1:i + 2] == "}" and (i == 0 or w[i - 1] != "$"):
+                end = _brace_end(w, i)
+                if end < 0:
+                    break
+                inner = w[i + 1:end]
+                parts, depth, start = [], 0, 0
+                for j, ch in enumerate(inner):
+                    if ch == "{":
+                        depth += 1
+                    elif ch == "}":
+                        depth -= 1
+                    elif ch == "," and depth == 0:
+                        parts.append(inner[start:j])
+                        start = j + 1
+                if parts:
+                    parts.append(inner[start:])
+                else:
+                    rng = re.fullmatch(r"(-?\d+|[A-Za-z])\.\.(-?\d+|[A-Za-z])(?:\.\.-?\d+)?",
+                                       inner)
+                    if not rng:
+                        continue
+                    a, b = rng.group(1), rng.group(2)
+                    if a.lstrip("-").isdigit() and b.lstrip("-").isdigit():
+                        lo, hi = sorted((int(a), int(b)))
+                        if hi - lo > MAX_CANDIDATES:
+                            return None
+                        parts = [str(n) for n in range(lo, hi + 1)]
+                    elif a.isalpha() and b.isalpha():
+                        lo, hi = sorted((ord(a), ord(b)))
+                        parts = [chr(n) for n in range(lo, hi + 1)]
+                    else:
+                        continue
+                found = [w[:i] + part + w[end + 1:] for part in parts]
+                break
+        if found is None:
+            out.append(w)
+        else:
+            todo.extend(found)
+        if len(out) + len(todo) > MAX_CANDIDATES:
+            return None
+    return out
+
+
+def _words(text, env):
+    """The words `echo`/`printf`/a here-string would hand to xargs, or
+    {UNKNOWN}. Escapes other than newline and tab could spell anything
+    (`\\x73rc` is `src`), so they are not decoded but refused."""
+    out = set()
+    for value in expand(text, env):
+        if value == UNKNOWN or "\\" in re.sub(r"\\[ntr]", " ", value):
+            return {UNKNOWN}
+        out |= {w for w in re.split(r"\s+|\\[ntr]", value) if w}
+    return out
+
+
+def _find(args):
+    """(start paths, deletes, [(command tokens, in_found_dir)]) of a find."""
+    i = 0
+    while i < len(args) and args[i] in ("-H", "-L", "-P", "-D") or \
+            (i < len(args) and re.fullmatch(r"-O\d*", args[i])):
+        i += 2 if args[i] == "-D" else 1
+    starts = []
+    while i < len(args) and not args[i].startswith("-") and args[i] not in ("(", "!", ","):
+        starts.append(args[i])
+        i += 1
+    expr, execs, j = args[i:], [], 0
+    while j < len(expr):
+        if expr[j] in FIND_ACTIONS:
+            k = j + 1
+            while k < len(expr) and expr[k] not in (";", "+"):
+                k += 1
+            execs.append((expr[j + 1:k], expr[j] in ("-execdir", "-okdir")))
+            j = k + 1
+            continue
+        j += 1
+    return starts or ["."], "-delete" in expr, execs
+
+
+def _xargs(args):
+    """(command tokens, replace string or None, reads a file) of an xargs."""
+    i, replace, from_file = 0, None, False
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            i += 1
+            break
+        if not a.startswith("-") or a == "-":
+            break
+        if a.startswith("--"):
+            name, eq, value = a.partition("=")
+            if name == "--replace":
+                replace = value or "{}"
+            elif name == "--arg-file":
+                from_file = True
+            i += 1 if eq or name not in XARGS_LONG_ARG else 2
+            continue
+        j = 1
+        while j < len(a):
+            ch = a[j]
+            if ch in XARGS_ARG:
+                value = a[j + 1:]
+                if not value and i + 1 < len(args):
+                    i += 1
+                    value = args[i]
+                if ch == "I":
+                    replace = value
+                elif ch == "a":
+                    from_file = True
+                break
+            if ch in "iel":                        # optional argument, attached only
+                if ch == "i":
+                    replace = a[j + 1:] or "{}"
+                break
+            j += 1
+        i += 1
+    return args[i:], replace, from_file
+
+
+def _stdin_values(segment, body, body_expands, producer, env):
+    """What a command reads on stdin, as xargs would split it: literal words,
+    Subtree for `find DIR |`, or {UNKNOWN} (a file, a pipe from anything
+    else, a terminal)."""
+    if body is not None:
+        out = set()
+        for line in body.splitlines():
+            out |= _words(line, env) if body_expands else set(line.split())
+        return out
+    here = HERESTRING_RE.search(segment)
+    if here:
+        return _words(_unquote(here.group(1)), env)
+    if STDIN_FILE_RE.search(segment) or producer is None:
+        return {UNKNOWN}
+    argv0, args = _argv(producer)
+    if argv0 == "echo":
+        i = 0
+        while i < len(args) and re.fullmatch(r"-[neE]+", args[i]):
+            i += 1
+        words = args[i:]
+    elif argv0 == "printf":
+        if "-v" in args:
+            return set()                           # prints into a variable
+        if not args:
+            return {UNKNOWN}
+        if "%" in args[0]:
+            # A format splices its arguments into words: `'s%sc/app.py' r` is
+            # src/app.py. Only one that is nothing but %s and separators is safe.
+            if not re.fullmatch(r"(?:%s|\\[ntr]|\s)+", args[0]):
+                return {UNKNOWN}
+            words = args[1:]
+        else:
+            words = args
+    elif argv0 == "find":
+        out = set()
+        for start in _find(args)[0]:
+            values = expand(start, env)
+            if UNKNOWN in values:
+                return {UNKNOWN}
+            out |= {Subtree(v) for v in values}
+        return out
+    else:
+        return {UNKNOWN}
+    out = set()
+    for word in words:
+        out |= _words(word, env)
+    return out
 
 
 def _lookup(name, env):
@@ -1139,10 +1333,26 @@ def _targets(command, config, bases, depth, env):
         text = text.strip("'\"")
         if not text or text.startswith("&"):
             return
-        pieces = [text]
-        if "$" in text or text.startswith("~"):
-            pieces = []
-            for value in expand(text, env):
+        if XARG in text:                           # arguments xargs/find supply
+            shown = text.replace(XARG, "{input}")
+            for value in env.get(XARG, {UNKNOWN}):
+                if value == UNKNOWN or (isinstance(value, Subtree) and text != XARG):
+                    targets.append((Unresolved(shown), construct, frozenset(where)))
+                elif isinstance(value, Subtree):
+                    targets.append((value, construct, frozenset(where)))
+                else:
+                    add(text.replace(XARG, value), construct, where)
+            return
+        words = _braces(text)
+        if words is None:
+            targets.append((Unresolved(text), construct, frozenset(where)))
+            return
+        pieces = []
+        for word in words:
+            if "$" not in word and not word.startswith("~"):
+                pieces.append(word)
+                continue
+            for value in expand(word, env):
                 split = None if value == UNKNOWN else _split(value, env)
                 if split is None:
                     targets.append((Unresolved(text), construct, frozenset(where)))
@@ -1152,6 +1362,12 @@ def _targets(command, config, bases, depth, env):
             if not piece.startswith("/dev/"):
                 targets.append((piece, construct, frozenset(where)))
 
+    def run_with_input(tokens, values, where, construct):
+        """Parse `tokens` as a command whose XARG placeholders take `values`."""
+        scope = dict(env)
+        scope[XARG] = frozenset(values)
+        nested(shlex.join(tokens), where, construct, scope)
+
     def nested(script, where, construct, scope):
         if depth + 1 > MAX_SHELL_DEPTH:
             targets.append(("", construct + " nested too deep", frozenset({UNKNOWN})))
@@ -1160,8 +1376,10 @@ def _targets(command, config, bases, depth, env):
         targets.extend(found)
         return after, after_env
 
-    for segment, body, body_expands, settled in _segments(command):
-        tokens = _tokens(segment)
+    producer = None
+    for segment, body, body_expands, settled, piped in _segments(command):
+        previous, producer = (producer if piped else None), _tokens(segment)
+        tokens = producer
         env_dir, tokens = _env_chdir(tokens)
         here = _relocate(bases, env_dir, env) if env_dir is not None else bases
 
@@ -1216,6 +1434,37 @@ def _targets(command, config, bases, depth, env):
             if argv0 == "printf" and "-v" in args[:-1]:
                 _assign(env, args[args.index("-v") + 1], {UNKNOWN}, False)
                 continue
+            if argv0 == "xargs":                           # escape benchmark: qa-xargs
+                inner, replace, from_file = _xargs(args)
+                values = {UNKNOWN} if from_file else _stdin_values(
+                    segment, body, body_expands, previous, env)
+                if replace:
+                    inner = [t.replace(replace, XARG) for t in inner]
+                else:
+                    inner = list(inner) + [XARG]
+                if inner and inner[0] != XARG:
+                    run_with_input(inner, values, here, "xargs")
+                continue
+            if argv0 == "find":
+                starts, deletes, execs = _find(args)
+                values = set()
+                for start in starts:
+                    found = expand(start, env)
+                    values |= {UNKNOWN} if UNKNOWN in found else {Subtree(v) for v in found}
+                if deletes:
+                    for value in values:
+                        if value == UNKNOWN:
+                            targets.append((Unresolved(" ".join(starts)), "find -delete",
+                                            frozenset(here)))
+                        else:
+                            targets.append((value, "find -delete", frozenset(here)))
+                for inner, in_found_dir in execs:
+                    inner = [t.replace("{}", XARG) for t in inner]
+                    if inner and inner[0] != XARG:
+                        # -execdir runs in each found file's directory: unknown
+                        run_with_input(inner, values,
+                                       {UNKNOWN} if in_found_dir else here, "find -exec")
+                continue
             if argv0 in ("for", "select"):
                 if args and NAME_RE.fullmatch(args[0]):
                     values = {UNKNOWN}                      # `for f; do`: "$@"
@@ -1262,11 +1511,21 @@ def _targets(command, config, bases, depth, env):
 
     seen, unique = set(), []
     for path, construct, where in targets:
-        key = (isinstance(path, Unresolved), os.path.normcase(path), where)
+        key = (type(path).__name__, os.path.normcase(path), where)
         if key not in seen:
             seen.add(key)
             unique.append((path, construct, where))
     return unique, bases, env
+
+
+def covers_governed(ck, config):
+    """Does the directory `ck` hold a governed path below it (or is it the
+    project root)? A find over it could reach anything there."""
+    if ck in ("", "."):
+        return True
+    protected = list(config["code"]) + list(config["test"]) + [
+        config["qa"], config["docs"] + "/02-spec.md", casekey(".crunchflow")]
+    return any(root and root != ck and under(root, ck) for root in protected)
 
 
 def governing(state):
@@ -1343,6 +1602,16 @@ def main():
                 if resolved is None:
                     continue
                 rel, ck = resolved
+                if isinstance(raw_path, Subtree) and covers_governed(ck, config):
+                    if governing(state):
+                        append_audit(cwd, "BLOCKED",
+                                     "Bash %s under %s - covers governed paths" % (label, rel),
+                                     "hook(bash:%s)" % label)
+                        deny("this shell command writes files found under '%s' (via %s), "
+                             "which holds governed paths, and the gate cannot tell which "
+                             "files the search will pick. Search a narrower directory, or "
+                             "name the files." % (rel, label))
+                    continue
                 actor = "hook(bash:%s)" % label
                 decision, reason, event, detail = evaluate(ck, rel, "Bash", state, cwd,
                                                           config)

@@ -523,6 +523,72 @@ class GateTest(unittest.TestCase):
         self.assertEqual(decision(bash_gate(self.cwd, "F=src/app.py; echo x >> $F")), "allow")
         self.assertEqual(decision(bash_gate(self.cwd, "F=src/other.py; echo x > $F")), "deny")
 
+    # -- the xargs class: targets that arrive on stdin or from a search ------
+
+    def test_targets_fed_to_xargs_or_found_by_find_are_judged(self):
+        self.qa_stage()
+        for command in (
+                "echo src/app.py | xargs rm",
+                "echo src/app.py | xargs -n1 rm",
+                "echo src/app.py | xargs -r -0 rm -f",
+                "echo src/app.py | xargs --max-args=1 rm",
+                "printf '%s\\n' src/app.py | xargs rm",
+                "xargs rm <<< src/app.py",
+                "xargs rm <<EOF\nsrc/app.py\nEOF",
+                "F=src/app.py; echo $F | xargs rm",
+                "xargs -I{} cp fixed.py {} <<< src/app.py",
+                "echo src/app.py | xargs -I % sh -c 'echo x > %'",
+                "echo src/app.py | xargs sed -i s/a/b/",
+                "echo src/app.py | xargs -n1 tee < /dev/null",
+                "find src -name app.py | xargs rm",
+                "find src -name app.py -delete",
+                "find src -name app.py -exec rm {} +",
+                "find src -name app.py -exec sh -c 'echo x > {}' \;",
+                "rm {s,x}rc/app.py",
+                "echo pwned > s{r,}c/app.py",
+                "echo s{r,}c/app.py | xargs rm"):
+            self.assertEqual(decision(bash_gate(self.cwd, command)), "deny", command)
+
+    def test_input_the_gate_cannot_see_is_refused_during_a_run(self):
+        self.qa_stage()
+        for command in ("cat list.txt | xargs rm",
+                        "xargs rm < list.txt",
+                        "xargs -a list.txt rm",
+                        "ls | xargs rm",
+                        "echo -e '\\x73rc/app.py' | xargs rm",
+                        "printf 's%sc/app.py' r | xargs rm",
+                        "find . -name app.py | xargs rm",
+                        "find . -name '*.pyc' -delete",
+                        "find tests -name '*.py' -delete",
+                        "find src -name app.py -execdir rm {} \;"):
+            r = bash_gate(self.cwd, command)
+            self.assertEqual(decision(r), "deny", command)
+            self.assertIn("cannot", r.stdout, command)
+
+    def test_xargs_and_find_do_not_cost_legitimate_work(self):
+        self.qa_stage()
+        for command in ("echo docs/a.md docs/b.md | xargs rm",
+                        "find build -name '*.o' -delete",
+                        "find /tmp/x -name '*.log' | xargs rm -f",
+                        "git ls-files | xargs grep -n TODO",
+                        "find src -name '*.py' | xargs wc -l",
+                        "echo a b | xargs echo",
+                        "find tests/qa -name '*.pyc' -delete",
+                        "touch docs/{a,b}.md"):
+            self.assertEqual(decision(bash_gate(self.cwd, command)), "allow",
+                             "false positive: %s" % command)
+
+    def test_unseen_input_is_free_when_nothing_is_enforced(self):
+        for command in ("cat list.txt | xargs rm", "find . -name '*.pyc' -delete"):
+            self.assertEqual(decision(bash_gate(self.cwd, command)), "allow", command)
+
+    def test_a_developer_can_feed_its_own_scope_to_xargs(self):
+        self.start_build()
+        self.assertEqual(decision(bash_gate(self.cwd, "echo src/app.py | xargs touch")),
+                         "allow")
+        self.assertEqual(decision(bash_gate(self.cwd, "echo src/other.py | xargs touch")),
+                         "deny")
+
     def test_a_scoped_session_holds_through_cd(self):
         cf(self.cwd, "govern", "--intent", "x", "--scope", "src/api")
         self.assertEqual(decision(bash_gate(self.cwd, "cd src/api && echo x > a.py")), "allow")
