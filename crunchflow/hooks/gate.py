@@ -26,8 +26,10 @@ gate governs a Java or Node layout as readily as the one it shipped with.
 **Bash is governed too.** The gate extracts the write *targets* of a shell
 command (redirects, tee, sed -i, cp/mv, rm, dd of=, patch, git apply/checkout,
 inline `python -c` that opens a file for writing) and runs each one through the
-same rules. This is defence in depth, not a proof: a shell is an open-ended
-language and `cd elsewhere && ...` moves the goalposts. What it does buy is
+same rules, in every directory the shell could be in after a `cd`, `pushd`,
+subshell, `bash -c`, `eval` or substitution. This is defence in depth, not a
+proof: a shell is an open-ended language, and a target held in a variable or
+an encoded script still gets past. What it does buy is
 that the obvious bypass — `echo "fixed" > src/app.py` from an agent that is
 not allowed to write src/app.py — is now denied by the same referee, so QA no
 longer has a back door to the code it is grading.
@@ -46,6 +48,7 @@ import datetime
 import hashlib
 import json
 import os
+import posixpath
 import random
 import re
 import shlex
@@ -518,11 +521,175 @@ def _unquote(token):
     return token
 
 
+HEREDOC_RE = re.compile(r"""<<(-?)\s*(['"]?)([A-Za-z_][\w.-]*)\2""")
+SUBST_OPENERS = ("$(", "<(", ">(")
+
+
+def _span_end(text, i):
+    """Index just past the substitution starting at text[i] - `$(`, `<(`,
+    `>(` or a backtick - honouring nested parentheses and quotes."""
+    if text[i] == "`":
+        j = i + 1
+        while j < len(text):
+            if text[j] == "\\":
+                j += 2
+                continue
+            if text[j] == "`":
+                return j + 1
+            j += 1
+        return len(text)
+    depth, quote, j = 0, None, i + 1
+    while j < len(text):
+        c = text[j]
+        if quote:
+            if c == "\\" and quote == '"':
+                j += 2
+                continue
+            if c == quote:
+                quote = None
+        elif c == "\\":
+            j += 2
+            continue
+        elif c in "'\"":
+            quote = c
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                return j + 1
+        j += 1
+    return len(text)
+
+
+def substitutions(text):
+    """The commands inside `$(...)`, backticks, `<(...)` and `>(...)` -
+    outside single quotes, which is everywhere they run. Top level only;
+    the caller recurses."""
+    found, quote, i = [], None, 0
+    while i < len(text):
+        c = text[i]
+        if quote == "'":
+            if c == "'":
+                quote = None
+            i += 1
+            continue
+        if c == "\\":
+            i += 2
+            continue
+        if c == "'" and quote is None:
+            quote = "'"
+            i += 1
+            continue
+        if c == '"':
+            quote = None if quote == '"' else '"'
+            i += 1
+            continue
+        if c == "`" or text.startswith(SUBST_OPENERS, i):
+            end = _span_end(text, i)
+            inner = text[i + 1:end - 1] if c == "`" else text[i + 2:end - 1]
+            found.append(inner)
+            i = end
+            continue
+        i += 1
+    return found
+
+
 def _segments(command):
-    """Split on control operators. `>|` (clobber) is a redirect, not a pipe:
-    splitting it hid its target (escape benchmark: qa-clobber). `|&` pipes
-    stderr too and is one operator, not `|` then a stray `&`."""
-    return [s for s in re.split(r"\|\||\|&|&&|;|\n|(?<!>)\|", command or "") if s.strip()]
+    """[(segment, heredoc_body, body_expands)] - the simple commands, split
+    on control operators OUTSIDE quotes, with any heredoc body attached.
+
+    Quote-blind splitting cut `bash -c 'cd src && echo x > app.py'` at the
+    quoted `&&`, so the `cd` was never seen. Grouping parentheses separate
+    commands; substitutions (`$(...)`, backticks, `<(...)`) are kept whole
+    for the caller to parse as subshells. A heredoc body is not a command:
+    it is data, or a program for whatever reads it - and one apostrophe in it
+    ("It's") would otherwise swallow the rest of the input as a quote.
+    `>|` is a redirect and `|&` one operator (escape benchmark: qa-clobber).
+    """
+    text = command or ""
+    out, buf, bodies, pending = [], [], [], []
+    quote, i, n = None, 0, len(text)
+    expands = [False]
+
+    def flush():
+        out.append(("".join(buf), "\n".join(bodies) if bodies else None, expands[0]))
+        del buf[:]
+        del bodies[:]
+        expands[0] = False
+
+    while i < n:
+        c = text[i]
+        if quote == "'":
+            buf.append(c)
+            if c == "'":
+                quote = None
+            i += 1
+            continue
+        if c == "`" or text.startswith(SUBST_OPENERS, i):     # also inside "..."
+            end = _span_end(text, i)
+            buf.append(text[i:end])
+            i = end
+            continue
+        if quote == '"':
+            buf.append(c)
+            if c == "\\" and i + 1 < n:
+                buf.append(text[i + 1])
+                i += 2
+                continue
+            if c == '"':
+                quote = None
+            i += 1
+            continue
+        if c == "\\" and i + 1 < n:
+            buf.extend((c, text[i + 1]))
+            i += 2
+            continue
+        if c in "'\"":
+            quote = c
+            buf.append(c)
+            i += 1
+            continue
+        if text.startswith("<<", i) and not text.startswith("<<<", i):
+            match = HEREDOC_RE.match(text, i)
+            if match:
+                pending.append((match.group(3), match.group(1) == "-", not match.group(2)))
+                buf.append(match.group(0))
+                i = match.end()
+                continue
+        if c == "\n":
+            i += 1
+            for delimiter, strip_tabs, expand in pending:   # bodies follow, in order
+                lines = []
+                while i < n:
+                    j = text.find("\n", i)
+                    line = text[i:] if j < 0 else text[i:j]
+                    i = n if j < 0 else j + 1
+                    if (line.lstrip("\t") if strip_tabs else line) == delimiter:
+                        break
+                    lines.append(line)
+                bodies.append("\n".join(lines))
+                expands[0] = expands[0] or expand
+            pending = []
+            flush()
+            continue
+        two = text[i:i + 2]
+        if two in ("||", "&&", "|&"):
+            flush()
+            i += 2
+            continue
+        if c in ";()" or (c == "|" and not (buf and buf[-1] == ">")):
+            flush()
+            i += 1
+            continue
+        if c == "&" and not (buf and buf[-1] in "<>") and not text.startswith("&>", i):
+            flush()                                     # `cmd &` - backgrounded
+            i += 1
+            continue
+        buf.append(c)
+        i += 1
+    flush()
+    return [seg for seg in out if seg[0].strip() or seg[1]]
 
 
 def _tokens(segment):
@@ -549,7 +716,8 @@ def _argv(tokens):
     i = 0
     while i < len(tokens):
         token = tokens[i]
-        if token in WRAPPERS or ("=" in token and not token.startswith("-")):
+        if token in WRAPPERS or token in ("{", "}", "!") \
+                or ("=" in token and not token.startswith("-")):
             i += 1
             continue
         break
@@ -620,57 +788,201 @@ def perl_inplace_files(args):
     return files if code_given else files[1:]
 
 
-def bash_write_targets(command, config=None):
-    """[(path, construct)] - the files this shell command would write."""
+UNKNOWN = "\0unknown"        # a working directory the gate cannot resolve
+SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
+MAX_SHELL_DEPTH = 4
+
+
+def _cd_destination(args):
+    """Where `cd`/`pushd` goes: a path, UNKNOWN, or None for "a directory
+    already in the set" (`cd -`, `pushd +N`: the bases are cumulative, so the
+    previous directory is already being judged)."""
+    rest = list(args)
+    if "--" in rest:
+        rest = rest[rest.index("--") + 1:]
+    else:
+        rest = [a for a in rest if not (a.startswith("-") and a != "-")]
+    if not rest:
+        return UNKNOWN                     # bare `cd` goes to $HOME
+    dest = rest[0]
+    if dest == "-" or re.fullmatch(r"[+-]\d+", dest):
+        return None
+    if dest.startswith("~") or "$" in dest or "`" in dest:
+        return UNKNOWN
+    return dest
+
+
+def _move(bases, dest):
+    """Every directory the shell could be in after changing to `dest`."""
+    out = set()
+    for base in bases:
+        if dest == UNKNOWN or base == UNKNOWN:
+            out.add(UNKNOWN)
+        elif os.path.isabs(dest) or dest.startswith("/"):
+            out.add(dest)
+        else:
+            out.add(posixpath.normpath(posixpath.join(base or ".", dest.replace("\\", "/"))))
+    return {"" if b == "." else b for b in out}
+
+
+def _env_chdir(tokens):
+    """`env -C dir cmd` / `env --chdir=dir cmd`: (dir or None, tokens without it)."""
+    if not tokens or os.path.basename(tokens[0]).lower() not in ("env", "env.exe"):
+        return None, tokens
+    rest, i, dest = [tokens[0]], 1, None
+    while i < len(tokens):
+        t = tokens[i]
+        if t in ("-C", "--chdir") and i + 1 < len(tokens):
+            dest = tokens[i + 1]
+            i += 2
+            continue
+        if t.startswith("--chdir="):
+            dest = t[len("--chdir="):]
+            i += 1
+            continue
+        if t.startswith("-C") and len(t) > 2:
+            dest = t[2:]
+            i += 1
+            continue
+        if t in ("-u", "--unset", "-S", "--split-string") and i + 1 < len(tokens):
+            i += 2
+            continue
+        rest.extend(tokens[i:])
+        break
+    return dest, rest
+
+
+def _git_targets(args):
+    """(chdir or None, subcommand, its plain args) past git's global options."""
+    chdir, i = None, 0
+    while i < len(args) and args[i].startswith("-"):
+        a = args[i]
+        if a == "-C" and i + 1 < len(args):
+            chdir = args[i + 1] if chdir is None else posixpath.join(chdir, args[i + 1])
+            i += 2
+        elif a in ("-c", "--git-dir", "--work-tree", "--namespace") and i + 1 < len(args):
+            i += 2
+        else:
+            i += 1
+    if i >= len(args):
+        return chdir, None, []
+    return chdir, args[i], [a for a in args[i + 1:] if not a.startswith("-")]
+
+
+def bash_write_targets(command, config=None, _bases=None, _depth=0):
+    """[(path, construct, bases)] - the files this shell command would write.
+
+    `bases` is every working directory the shell could be in when it writes
+    `path`, relative to the project ("" is the root; absolute if a `cd` went
+    absolute; UNKNOWN if a `cd` went somewhere the gate cannot resolve). A
+    target is judged in ALL of them and denied if any is governed: whether a
+    `cd` succeeded, or a subshell's `cd` persisted, is not knowable from the
+    text, so the gate takes every reading - which can over-deny, never under.
+
+    `bash -c`, `sh <<EOF` and `eval` are parsed recursively with the bases
+    they inherit; nesting past MAX_SHELL_DEPTH is reported as unresolvable.
+    """
+    return _targets(command, config, set(_bases or {""}), _depth)[0]
+
+
+def _targets(command, config, bases, depth):
     targets = []
     inline_paths = _inline_paths_re(config)
+    bases = set(bases)
 
-    def add(path, construct):
-        path = _unquote((path or "").strip())
+    def add(path, construct, where):
+        path = _unquote((path or "").strip()).strip("'\"`")
         if not path or path.startswith(("&", "/dev/", "$")):
             return
-        targets.append((path, construct))
+        targets.append((path, construct, frozenset(where)))
 
-    for segment in _segments(command):
-        for match in REDIRECT_RE.finditer(segment):
-            add(match.group(1), "redirect")
+    def nested(script, where, construct):
+        if depth + 1 > MAX_SHELL_DEPTH:
+            targets.append(("", construct + " nested too deep", frozenset({UNKNOWN})))
+            return set(where)
+        found, after = _targets(script, config, where, depth + 1)
+        targets.extend(found)
+        return after
 
+    for segment, body, body_expands in _segments(command):
         tokens = _tokens(segment)
+        env_dir, tokens = _env_chdir(tokens)
+        here = _move(bases, env_dir) if env_dir is not None else bases
+
+        for match in REDIRECT_RE.finditer(segment):
+            add(match.group(1), "redirect", here)
+        # Substitutions run in a subshell: parse them, keep their cds inside.
+        for inner in substitutions(segment) + (substitutions(body) if body_expands else []):
+            nested(inner, here, "$(...)")
+
         argv0, args = _argv(tokens)
         if not argv0:
             continue
         plain = [a for a in args if not a.startswith("-")]
 
+        if argv0 in ("cd", "pushd", "chdir"):
+            dest = _cd_destination(args)
+            if dest is not None:
+                bases |= _move(bases, dest)                 # cumulative: see docstring
+            continue
+        if argv0 == "popd":
+            continue                                        # back to a base already held
+        if argv0 == "eval":
+            bases |= nested(" ".join(args), bases, "eval")  # same shell: cds persist
+            continue
+        if argv0 in SHELLS:
+            if "-c" in args and args.index("-c") + 1 < len(args):
+                nested(args[args.index("-c") + 1], here, argv0 + " -c")
+            elif body is not None:
+                nested(body, here, argv0 + " <<heredoc")
+            continue
+
         if argv0 in ALL_ARG_WRITERS:
             for a in plain:
-                add(a, argv0)
+                add(a, argv0, here)
         elif argv0 in LAST_ARG_WRITERS and plain:
-            add(plain[-1], argv0)
+            add(plain[-1], argv0, here)
         elif argv0 == "sed" and any(a == "--in-place" or re.fullmatch(r"-i.*", a) for a in args):
             for a in plain[1:] or plain:   # first plain arg is the sed script
-                add(a, "sed -i")
+                add(a, "sed -i", here)
         elif argv0 == "dd":
             for a in args:
                 if a.startswith("of="):
-                    add(a[3:], "dd")
-        elif argv0 == "git" and plain and plain[0] in GIT_WRITERS:
-            for a in plain[1:]:
-                add(a, "git " + plain[0])
+                    add(a[3:], "dd", here)
+        elif argv0 == "git":
+            chdir, sub, rest = _git_targets(args)
+            if sub in GIT_WRITERS:
+                where = _move(here, chdir) if chdir else here
+                for a in rest:
+                    add(a, "git " + sub, where)
         elif argv0 in INLINE_CODE and any(a in ("-c", "-e") for a in args):
             if WRITEISH_RE.search(segment):
                 for match in inline_paths.finditer(segment):
-                    add(match.group(1), argv0 + " -c")
+                    add(match.group(1), argv0 + " -c", here)
+        if argv0 in INLINE_CODE and body is not None and WRITEISH_RE.search(body):
+            for match in inline_paths.finditer(body):
+                add(match.group(1), argv0 + " <<heredoc", here)
         if argv0 == "perl":
             for path in perl_inplace_files(args):
-                add(path, "perl -i")
+                add(path, "perl -i", here)
 
     seen, unique = set(), []
-    for path, construct in targets:
-        key = os.path.normcase(path)
+    for path, construct, where in targets:
+        key = (os.path.normcase(path), where)
         if key not in seen:
             seen.add(key)
-            unique.append((path, construct))
-    return unique
+            unique.append((path, construct, where))
+    return unique, bases
+
+
+def governing(state):
+    """Is anything here being enforced, so an unresolvable write must be refused?"""
+    if not state:
+        return False
+    session = state.get("governed") or {}
+    if session.get("active"):
+        return bool(session.get("scope"))
+    return bool(state.get("pipeline_active"))
 
 
 def main():
@@ -699,21 +1011,44 @@ def main():
 
     if tool == "Bash":
         command = tool_input.get("command") or ""
-        for raw_path, construct in bash_write_targets(command, config):
-            resolved = to_rel(raw_path, cwd)
-            if resolved is None:
-                continue
-            rel, ck = resolved
-            actor = "hook(bash:%s)" % construct
-            decision, reason, event, detail = evaluate(ck, rel, "Bash", state, cwd,
-                                                      config)
-            if decision == DENY:
-                append_audit(cwd, event or "BLOCKED",
-                             detail or ("Bash %s %s" % (construct, rel)), actor)
-                deny("this shell command writes '%s' (via %s), and %s"
-                     % (rel, construct, reason[0].lower() + reason[1:] if reason else "it is out of scope"))
-            if event:
-                append_audit(cwd, event, detail, actor)
+        for raw_path, construct, bases in bash_write_targets(command, config):
+            candidates, unresolved = [], False
+            for base in sorted(bases):
+                if base == UNKNOWN:
+                    if raw_path and os.path.isabs(raw_path):
+                        candidates.append((raw_path, construct))
+                    else:
+                        unresolved = True
+                elif base:
+                    candidates.append((os.path.join(base, raw_path),
+                                       "%s after cd %s" % (construct, base)))
+                elif raw_path:
+                    candidates.append((raw_path, construct))
+            if unresolved and governing(state):
+                append_audit(cwd, "BLOCKED",
+                             "Bash %s %s - working directory unresolvable"
+                             % (construct, raw_path or "(nested shell)"), "hook(bash:cd)")
+                deny("this shell command writes '%s' (via %s) after changing to a "
+                     "directory the gate cannot resolve (a variable, ~, cd -, or "
+                     "nesting too deep), so it cannot tell whether that is governed "
+                     "code. Write with a project-relative path instead of cd'ing "
+                     "first." % (raw_path or "?", construct))
+            for candidate, label in candidates:
+                resolved = to_rel(candidate, cwd)
+                if resolved is None:
+                    continue
+                rel, ck = resolved
+                actor = "hook(bash:%s)" % label
+                decision, reason, event, detail = evaluate(ck, rel, "Bash", state, cwd,
+                                                          config)
+                if decision == DENY:
+                    append_audit(cwd, event or "BLOCKED",
+                                 detail or ("Bash %s %s" % (label, rel)), actor)
+                    deny("this shell command writes '%s' (via %s), and %s"
+                         % (rel, label, reason[0].lower() + reason[1:] if reason
+                            else "it is out of scope"))
+                if event:
+                    append_audit(cwd, event, detail, actor)
         allow()
 
     file_path = tool_input.get("file_path") or tool_input.get("notebook_path") or ""

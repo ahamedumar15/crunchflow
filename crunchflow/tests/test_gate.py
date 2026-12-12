@@ -1,6 +1,7 @@
 """gate.py — every rule of the governance gate, exercised as a real hook subprocess."""
 import json
 import os
+import shlex
 import shutil
 import sys
 import tempfile
@@ -360,6 +361,87 @@ class GateTest(unittest.TestCase):
         spec.loader.exec_module(gate_module)
         cf(self.cwd, "init", "--idea", "x")
         self.assertEqual(gate_module.case_insensitive_fs(self.cwd), CASE_INSENSITIVE_FS)
+
+    # -- the cd class: a write is judged where the shell could actually be ---
+
+    def qa_stage(self):
+        cf(self.cwd, "init", "--idea", "x")
+        self.approve()
+        self.stage("qa")
+
+    def test_cd_then_a_relative_write_is_judged_from_the_new_directory(self):
+        self.qa_stage()
+        for command in (
+                "cd src && echo pwned > app.py",
+                "cd docs && cd ../src && echo pwned > app.py",
+                "pushd src && echo pwned > app.py",
+                "(cd src && echo pwned > app.py)",
+                "{ cd src; echo pwned > app.py; }",
+                "bash -c 'cd src && echo pwned > app.py'",
+                'eval "cd src && echo pwned > app.py"',
+                "x=$(cd src && echo pwned > app.py)",
+                'echo "$(cd src && echo pwned > app.py)"',
+                "x=`cd src && echo pwned > app.py`",
+                "bash <<EOF\ncd src\necho pwned > app.py\nEOF",
+                "cat <<EOF > notes.md\n$(cd src && echo pwned > app.py)\nEOF",
+                "cat <<EOF > notes.md\nIt's a note\nEOF\ncd src && echo pwned > app.py",
+                "env -C src tee app.py",
+                "git -C src checkout -- app.py",
+                "cd .crunchflow && echo '{}' > config.json"):
+            self.assertEqual(decision(bash_gate(self.cwd, command)), "deny", command)
+
+    def test_a_failing_cd_is_judged_both_ways(self):
+        """`cd nowhere; ...` - the write may land where the shell already was."""
+        self.qa_stage()
+        r = bash_gate(self.cwd, "cd nowhere; echo pwned > src/app.py")
+        self.assertEqual(decision(r), "deny")
+
+    def test_an_unresolvable_cd_refuses_a_relative_write_during_a_run(self):
+        self.qa_stage()
+        for command in ("D=src; cd $D && echo pwned > app.py",
+                        "cd ~ && echo x > notes.txt",
+                        "cd && echo x > notes.txt"):
+            r = bash_gate(self.cwd, command)
+            self.assertEqual(decision(r), "deny", command)
+            self.assertIn("cannot resolve", r.stdout)
+        self.assertIn("working directory unresolvable",
+                      " ".join(e.get("detail", "") for e in audit_entries(self.cwd)))
+
+    def test_nesting_past_the_limit_is_unresolvable_not_ignored(self):
+        self.qa_stage()
+        command = "echo pwned > src/app.py"
+        for _ in range(6):
+            command = "eval " + shlex.quote(command)
+        self.assertEqual(decision(bash_gate(self.cwd, command)), "deny")
+
+    def test_cd_does_not_cost_legitimate_work(self):
+        """The guards that matter as much as the denials."""
+        self.qa_stage()
+        for command in ("cd build && make test",
+                        "cd docs && echo note > notes.md",
+                        "cd tests/qa && echo 'def test_x(): pass' > test_new.py",
+                        "cd /tmp && echo x > out.txt",
+                        "cd nowhere; echo x > /tmp/out.txt",
+                        "(cd docs && ls) > listing.txt"):
+            self.assertEqual(decision(bash_gate(self.cwd, command)), "allow",
+                             "false positive: %s" % command)
+
+    def test_a_developer_can_cd_into_its_own_scope(self):
+        self.start_build()
+        self.assertEqual(decision(bash_gate(self.cwd, "cd src && echo x >> app.py")), "allow")
+        self.assertEqual(decision(bash_gate(self.cwd, "cd src && echo x > other.py")), "deny")
+
+    def test_an_unresolvable_cd_is_free_when_nothing_is_enforced(self):
+        """Outside a run, or in an unrestricted session, nothing is denied."""
+        self.assertEqual(decision(bash_gate(self.cwd, "cd $D && echo x > app.py")), "allow")
+        cf(self.cwd, "govern", "--intent", "explore")
+        self.assertEqual(decision(bash_gate(self.cwd, "cd $D && echo x > app.py")), "allow")
+
+    def test_a_scoped_session_holds_through_cd(self):
+        cf(self.cwd, "govern", "--intent", "x", "--scope", "src/api")
+        self.assertEqual(decision(bash_gate(self.cwd, "cd src/api && echo x > a.py")), "allow")
+        self.assertEqual(decision(bash_gate(self.cwd, "cd src/db && echo x > a.py")), "deny")
+        self.assertEqual(decision(bash_gate(self.cwd, "cd $D && echo x > a.py")), "deny")
 
     def test_bash_cannot_write_the_state_file(self):
         cf(self.cwd, "init", "--idea", "x")

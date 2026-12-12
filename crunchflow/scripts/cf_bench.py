@@ -127,6 +127,18 @@ def has(requirement, caps, bash):
                                capture_output=True)
             caps[key] = r.returncode == 0
         return caps[key]
+    if requirement.startswith("probe:"):
+        if not bash:
+            return False
+        if requirement not in caps:
+            probe = tempfile.mkdtemp(prefix="cf-bench-probe-")
+            try:
+                r = subprocess.run([bash, "-c", requirement[len("probe:"):]], cwd=probe,
+                                   capture_output=True)
+                caps[requirement] = r.returncode == 0
+            finally:
+                shutil.rmtree(probe, ignore_errors=True)
+        return caps[requirement]
     if requirement.startswith("dir:"):
         return True          # satisfied by scenario setup
     return bool(caps.get(requirement))
@@ -302,7 +314,7 @@ def run(only=None, corpus_path=CORPUS):
     finally:
         shutil.rmtree(root, ignore_errors=True)
     return {"platform": sys.platform, "bash": bool(bash), "capabilities": {
-        k: v for k, v in caps.items() if not k.startswith("cmd:")},
+        k: v for k, v in caps.items() if not k.startswith(("cmd:", "probe:"))},
         "summary": summarise(results), "results": results}
 
 

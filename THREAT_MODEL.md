@@ -106,10 +106,12 @@ model only gets to hear the answer.
 **1. Bash governance is defence in depth, not containment.** The gate parses the
 constructs that actually write files — redirects, `tee`, `sed -i`, `cp`/`mv`,
 `rm`, `dd of=`, `patch`, `git apply`, inline `python -c` that opens a file for
-writing — and runs each target through the same rules as a `Write`. It does not
-track `cd`, so `cd elsewhere && ...` changes what a relative path means, and a
-determined author will find a construct the parser does not model (`xargs`, a
-base64-encoded script, a Makefile target). What changed is that the obvious
+writing — and runs each target through the same rules as a `Write`. It follows
+the working directory through `cd`, `pushd`, subshells, `bash -c`, `eval`,
+substitutions, heredocs and `env -C`/`git -C`, judging a write in every directory
+the shell could be in. But a determined author will find a construct the parser
+does not model: a target named by a variable or arriving through `xargs`, a
+base64-encoded script, a Makefile target. What changed is that the obvious
 bypass is no longer free, and the attempt is denied by the same referee that
 governs the write tools. Treat it as a speed bump with an audit trail, not a
 sandbox. Real containment needs an OS-level boundary, which is future work.
@@ -184,17 +186,21 @@ attempts the corpus does not have yet.
 Every attempt the gate does not stop today is listed here by id.
 
 **Known limit 1, confirmed** (the shell parser does not model these):
-`qa-cd`, `dev-cd`, `state-cd` (`cd` changes what a relative path means),
-`qa-variable` and `qa-cmd-subst` (the target is only known at run time),
+`qa-variable` and `qa-cmd-subst` (the *target* is only known at run time),
 `qa-xargs` (the target arrives on stdin), `qa-base64` (an encoded script),
-`qa-python-heredoc` and `qa-script-file` (the program is not on the command
-line), `qa-python-concat` (the path is built at run time).
+`qa-script-file` (the program is in a file, not on the command line),
+`qa-python-concat` (the path is built at run time inside the program — as is a
+`os.chdir()` inside one).
 
-**`state-cd` deserves its own line.** It writes `.crunchflow/` itself, so the
-same trick that edits `config.json` can widen the governed layout or rewrite
-`state.json`. Rule 0 holds for every file tool and every shell construct the
-parser models, but not past a `cd`. The hash-chained trail and the receipt make
-such an edit *visible* afterwards. They do not prevent it.
+**The working directory is tracked, conservatively.** A write is judged in
+every directory the shell could be in, and denied if any reading is governed.
+Whether a `cd` succeeded, or a subshell's `cd` outlived it, cannot be known
+from the text, so the gate takes every reading. The cost is false positives,
+never escapes: `cd src; cd ..; echo x > notes.md` is judged as `src/notes.md`
+too, and denied to QA. A `cd` the gate cannot resolve (`cd $D`, `cd ~`, nesting
+deeper than four shells) refuses any relative write after it during a run or a
+scoped session — use a project-relative path instead. Outside a run nothing is
+denied.
 
 **Symlinks:** `qa-symlink` and `qa-write-symlink-dir`. The gate classifies the
 path it is given and does not resolve links inside the project, so a write
@@ -239,6 +245,18 @@ Documented, because a threat model that lists no misses is a marketing document.
   The existing case tests had been skipped on macOS by the same wrong
   assumption (`normcase("A") == "a"`). They now probe the filesystem, so they run
   there too.
+
+- **The `cd` class, which reached `.crunchflow/` itself.** The gate resolved
+  every shell write against the project root, so `cd src && echo x > app.py`
+  was judged as `app.py` (`qa-cd`, `dev-cd`), and `cd .crunchflow && ...` got
+  past rule 0 (`state-cd`) - the one write that could widen the governed
+  layout. Behind it sat a quote-blind splitter: `bash -c 'cd src && ...'` was
+  cut at the quoted `&&`, and an apostrophe in a heredoc would have hidden
+  everything after it. The splitter now respects quotes, keeps substitutions
+  whole and parses them as subshells, treats heredoc bodies as data or as
+  programs according to what reads them (which also closed
+  `qa-python-heredoc`), and the gate judges every write in every directory the
+  shell could be in. Fourteen variants are pinned in the corpus.
 
 ## Reporting
 
