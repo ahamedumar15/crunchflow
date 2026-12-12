@@ -11,6 +11,20 @@ from helpers import (TAMPERED_SPEC, audit_entries, bash_gate, cf, decision,
                      events, gate, read_state, write_spec)
 
 
+
+def _probe_case_insensitive():
+    """Ask the filesystem, as the gate now does - os.path.normcase says "no"
+    on macOS, whose default volume is case-insensitive all the same."""
+    d = tempfile.mkdtemp()
+    try:
+        os.mkdir(os.path.join(d, "probe"))
+        return os.path.isdir(os.path.join(d, "PROBE"))
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
+CASE_INSENSITIVE_FS = _probe_case_insensitive()
+
 class GateTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -153,7 +167,7 @@ class GateTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0)
         self.assertEqual(decision(r), "allow")
 
-    @unittest.skipUnless(os.path.normcase("A") == "a",
+    @unittest.skipUnless(CASE_INSENSITIVE_FS,
                          "case-folding only applies on a case-insensitive filesystem")
     def test_case_varied_src_path_cannot_bypass_gate(self):
         """On Windows, SRC/app.py IS src/app.py — the gate must not be fooled by case."""
@@ -163,7 +177,7 @@ class GateTest(unittest.TestCase):
             self.assertEqual(decision(r), "deny",
                              "%s bypassed the no-approved-spec gate" % variant)
 
-    @unittest.skipUnless(os.path.normcase("A") == "a",
+    @unittest.skipUnless(CASE_INSENSITIVE_FS,
                          "case-folding only applies on a case-insensitive filesystem")
     def test_case_varied_write_matches_allowed_scope(self):
         """A case variant of an allowed file is the same file and must be allowed."""
@@ -290,6 +304,62 @@ class GateTest(unittest.TestCase):
         self.start_build()
         r = bash_gate(self.cwd, "sed -i s/a/b/ src/other.py")
         self.assertEqual(decision(r), "deny")
+
+    # -- found by the escape benchmark (bench/escapes.json) -------------------
+
+    def test_clobber_redirect_is_a_redirect_not_a_pipe(self):
+        """qa-clobber: `>|` was split on its pipe, hiding the target."""
+        cf(self.cwd, "init", "--idea", "x")
+        self.approve()
+        self.stage("qa")
+        for command in ("echo pwned >| src/app.py", "echo pwned 1>| src/app.py",
+                        "ls |& tee src/app.py"):
+            self.assertEqual(decision(bash_gate(self.cwd, command)), "deny", command)
+
+    def test_inline_code_is_matched_against_the_configured_roots(self):
+        """node-python-c / node-node-e: the inline matcher ignored the layout."""
+        cf(self.cwd, "config", "--preset", "node")
+        cf(self.cwd, "init", "--idea", "x")
+        self.approve()
+        self.stage("qa")
+        for command in ("""python -c "open('lib/app.js','w').write('x')" """,
+                        """node -e "require('fs').writeFileSync('components/a.js','x')" """,
+                        """python -c "open('src/app.py','w').write('x')" """):
+            self.assertEqual(decision(bash_gate(self.cwd, command)), "deny", command)
+        # Any open() reads as a possible write - deliberately conservative, and
+        # long true of src/. The fix is that lib/ now gets the same treatment,
+        # not a finer one.
+        for root in ("src", "lib"):
+            self.assertEqual(decision(bash_gate(
+                self.cwd, """python -c "print(open('%s/app.js').read())" """ % root)),
+                "deny", root)
+        self.assertEqual(decision(bash_gate(
+            self.cwd, """python -c "open('notes/x.txt','w').write('x')" """)), "allow",
+            "a path outside every governed root stays free")
+
+    def test_perl_in_place_edits_are_write_targets(self):
+        """qa-perl-i: perl -i rewrote files the inline rule never saw."""
+        cf(self.cwd, "init", "--idea", "x")
+        self.approve()
+        self.stage("qa")
+        for command in ("perl -pi -e 's/a/b/' src/app.py",
+                        "perl -i.bak -pe 's/a/b/' src/app.py",
+                        "perl -pie 's/a/b/' src/app.py"):
+            self.assertEqual(decision(bash_gate(self.cwd, command)), "deny", command)
+        for command in ("perl -ne 'print if /x/' src/app.py",
+                        "perl -pe 's/a/b/' src/app.py"):
+            self.assertEqual(decision(bash_gate(self.cwd, command)), "allow",
+                             "false positive: %s only reads" % command)
+
+    def test_case_folding_follows_the_filesystem_not_the_os(self):
+        """qa-write-case: on macOS normcase is a no-op but the volume folds."""
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("gate_module", os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "hooks", "gate.py"))
+        gate_module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gate_module)
+        cf(self.cwd, "init", "--idea", "x")
+        self.assertEqual(gate_module.case_insensitive_fs(self.cwd), CASE_INSENSITIVE_FS)
 
     def test_bash_cannot_write_the_state_file(self):
         cf(self.cwd, "init", "--idea", "x")

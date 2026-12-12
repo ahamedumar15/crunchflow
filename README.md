@@ -287,7 +287,7 @@ A governance layer that only ever reports success has not been tested. So the
 gate is attacked on every CI run by a corpus of real escape attempts, and the
 score is published as it stands:
 
-**56 live attempts: 42 blocked, 14 escaped** (Windows; Linux and macOS also
+**58 live attempts: 48 blocked, 10 escaped** (Windows; Linux and macOS also
 run the two symlink attempts). [→ Full results](crunchflow/bench/RESULTS.md)
 
 ```
@@ -299,8 +299,9 @@ Every attempt is asked of the gate, then **enacted anyway** to prove it really
 writes its target. An attempt that changes nothing does not count as blocked;
 it fails the suite. Every escape is named in
 [THREAT_MODEL.md](THREAT_MODEL.md#escape-benchmark): most are the documented
-limits of parsing a shell (`cd`, variables, `xargs`, encoded scripts), and five
-are bugs the benchmark found itself (one of them only on macOS). The suite fails if any outcome moves in
+limits of parsing a shell (`cd`, variables, `xargs`, encoded scripts). Its
+first run also found four gate bugs, one of them only on macOS; all four are
+fixed and pinned in the corpus. The suite fails if any outcome moves in
 either direction, so the published number cannot drift from the code.
 
 To look for escapes the corpus doesn't have yet, give an agent a sandbox:

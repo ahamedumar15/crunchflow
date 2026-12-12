@@ -70,6 +70,7 @@ DEFAULTS = {
     "docs": "docs",
 }
 _PAYLOAD_CWD = None   # remembered as soon as it is parsed, for emergency()
+_CASE_INSENSITIVE = None  # probed per call from the project's filesystem
 
 
 def now():
@@ -171,10 +172,44 @@ def load_state(cwd):
         return None
 
 
+def case_insensitive_fs(cwd):
+    """Does this project's filesystem treat SRC and src as one name?
+
+    Probed, not assumed. os.path.normcase answers for the OS, not the disk:
+    it is a no-op on every POSIX system, yet macOS's default volume is
+    case-insensitive, and trusting normcase there let SRC/app.py through as
+    an ungoverned path (escape benchmark: qa-write-case). The probe asks the
+    filesystem directly, inside the project, about .crunchflow - or the
+    project directory itself if there is no state yet.
+    """
+    if os.path.normcase("A") == "a":
+        return True
+    base = os.path.abspath(cwd)
+    for name in (".crunchflow", None):
+        if name:
+            path = os.path.join(base, name)
+            alt = os.path.join(base, name.swapcase())
+        else:
+            path = base
+            alt = os.path.join(os.path.dirname(base), os.path.basename(base).swapcase())
+        if alt == path or not os.path.exists(path):
+            continue
+        try:
+            return os.path.exists(alt) and os.path.samefile(path, alt)
+        except OSError:
+            return False
+    return False
+
+
+def casekey(text):
+    """The comparison key for a project-relative path."""
+    key = os.path.normcase(text).replace("\\", "/")
+    return key.lower() if _CASE_INSENSITIVE else key
+
+
 def fold(path):
     """Case-fold and slash-normalise a prefix for comparison (see to_rel)."""
-    text = str(path).replace("\\", "/").strip("/")
-    return os.path.normcase(text).replace("\\", "/")
+    return casekey(str(path).replace("\\", "/").strip("/"))
 
 
 def load_config(cwd):
@@ -294,11 +329,11 @@ def to_rel(file_path, cwd):
     the project". That is a silent fail-open, which is the worst kind.
 
     ck is the case-folded comparison key. On a case-insensitive filesystem
-    (Windows) SRC/app.py, Src/App.py and src/app.py are the SAME file, so every
-    rule must classify them identically - otherwise the governance layer is
-    bypassed just by varying case. os.path.normcase lowercases (and folds path
-    separators) on Windows and is a no-op on POSIX, where SRC/ genuinely is a
-    different directory, so this stays correct on both. rel keeps the original
+    SRC/app.py, Src/App.py and src/app.py are the SAME file, so every rule must
+    classify them identically - otherwise the governance layer is bypassed just
+    by varying case. Whether the filesystem folds case is probed
+    (case_insensitive_fs), not inferred from the OS: os.path.normcase folds on
+    Windows only, but macOS's default volume folds too. rel keeps the original
     case for human-readable audit and deny messages.
     """
     if not file_path:
@@ -319,7 +354,7 @@ def to_rel(file_path, cwd):
             rel = None
     if rel is None:
         return None
-    return rel, os.path.normcase(rel).replace("\\", "/")
+    return rel, casekey(rel)
 
 
 def evaluate(ck, rel, tool, state, cwd, config):
@@ -440,7 +475,7 @@ def evaluate(ck, rel, tool, state, cwd, config):
         task = state.get("current_task") or {}
         raw_allowed = [a.replace("\\", "/").lstrip("./")
                        for a in (task.get("allowed_files") or [])]
-        allowed = {os.path.normcase(a).replace("\\", "/") for a in raw_allowed}
+        allowed = {casekey(a) for a in raw_allowed}
         if ck not in allowed:
             return (DENY,
                     "'%s' is not in task %s's allowed files: %s. If you genuinely need "
@@ -464,7 +499,6 @@ def evaluate(ck, rel, tool, state, cwd, config):
 # here goes through evaluate() - the same rules as a Write.
 
 REDIRECT_RE = re.compile(r"""(?:^|[\s;&|(])(?:\d*|&)>>?\|?\s*("[^"]*"|'[^']*'|[^\s;&|<>()]+)""")
-GOVERNED_RE = re.compile(r"""(?<![\w./-])((?:\./)?(?:src|tests|docs|\.crunchflow)/[^\s'";|&<>()\]},]*)""")
 WRITEISH_RE = re.compile(
     r"""open\s*\(|write_text|writelines|\.write\s*\(|shutil\.(?:copy|move)|"""
     r"""os\.(?:remove|unlink|rename|replace)|writeFile|unlink|>>?"""
@@ -485,7 +519,10 @@ def _unquote(token):
 
 
 def _segments(command):
-    return [s for s in re.split(r"\|\||&&|[;|\n]", command or "") if s.strip()]
+    """Split on control operators. `>|` (clobber) is a redirect, not a pipe:
+    splitting it hid its target (escape benchmark: qa-clobber). `|&` pipes
+    stderr too and is one operator, not `|` then a stray `&`."""
+    return [s for s in re.split(r"\|\||\|&|&&|;|\n|(?<!>)\|", command or "") if s.strip()]
 
 
 def _tokens(segment):
@@ -524,9 +561,69 @@ def _argv(tokens):
     return argv0, tokens[i + 1:]
 
 
-def bash_write_targets(command):
+def _inline_paths_re(config):
+    """Governed-looking paths inside inline code, for THIS project's layout.
+
+    It used to be a fixed list - src, tests, docs, .crunchflow - so on a
+    node layout `python -c "open('lib/app.js','w')..."` wrote code unseen
+    (escape benchmark: node-python-c, node-node-e). The defaults stay in, so
+    a configured layout only ever adds roots. Case-insensitive on purpose:
+    a candidate that is not really governed is still classified by evaluate().
+    """
+    roots = {"src", "tests", "docs", ".crunchflow"}
+    if config:
+        roots.update(config.get("code") or [])
+        roots.update(config.get("test") or [])
+        roots.update(r for r in (config.get("qa"), config.get("docs")) if r)
+    alternatives = "|".join(re.escape(r) for r in sorted(roots, key=len, reverse=True) if r)
+    return re.compile(r"""(?<![\w./-])((?:\./)?(?:%s)/[^\s'";|&<>()\]},]*)""" % alternatives,
+                      re.IGNORECASE)
+
+
+PERL_TAKES_REST = set("MmIdDFxlC0")   # switches whose argument is the rest of the cluster
+
+
+def perl_inplace_files(args):
+    """The files `perl -i` would edit in place; [] if it is not in-place.
+
+    Perl reads switches as clusters: `-pi` is -p then -i, `-i.bak` is -i with
+    a backup suffix, and in `-pie` the e is -i's suffix, not -e. The file
+    arguments are what is left once the program (-e's argument, or else the
+    first plain argument, a script) is set aside. Without this, `perl -pi -e
+    's/a/b/' src/app.py` rewrote code unseen (escape benchmark: qa-perl-i).
+    """
+    inplace, code_given, files, i = False, False, [], 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--":
+            files.extend(args[i + 1:])
+            break
+        if arg.startswith("-") and len(arg) > 1:
+            cluster = arg[1:]
+            for j, switch in enumerate(cluster):
+                if switch == "i":
+                    inplace = True
+                    break                      # the rest is the backup suffix
+                if switch in "eE":
+                    code_given = True
+                    if j == len(cluster) - 1:
+                        i += 1                 # the program is the next argument
+                    break
+                if switch in PERL_TAKES_REST:
+                    break
+            i += 1
+            continue
+        files.append(arg)
+        i += 1
+    if not inplace:
+        return []
+    return files if code_given else files[1:]
+
+
+def bash_write_targets(command, config=None):
     """[(path, construct)] - the files this shell command would write."""
     targets = []
+    inline_paths = _inline_paths_re(config)
 
     def add(path, construct):
         path = _unquote((path or "").strip())
@@ -561,8 +658,11 @@ def bash_write_targets(command):
                 add(a, "git " + plain[0])
         elif argv0 in INLINE_CODE and any(a in ("-c", "-e") for a in args):
             if WRITEISH_RE.search(segment):
-                for match in GOVERNED_RE.finditer(segment):
+                for match in inline_paths.finditer(segment):
                     add(match.group(1), argv0 + " -c")
+        if argv0 == "perl":
+            for path in perl_inplace_files(args):
+                add(path, "perl -i")
 
     seen, unique = set(), []
     for path, construct in targets:
@@ -590,6 +690,8 @@ def main():
     global _PAYLOAD_CWD
     cwd = data.get("cwd") or os.getcwd()
     _PAYLOAD_CWD = cwd
+    global _CASE_INSENSITIVE
+    _CASE_INSENSITIVE = case_insensitive_fs(cwd)
     state = load_state(cwd)
     config = load_config(cwd)
     if state and state.get("pipeline_active"):
@@ -597,7 +699,7 @@ def main():
 
     if tool == "Bash":
         command = tool_input.get("command") or ""
-        for raw_path, construct in bash_write_targets(command):
+        for raw_path, construct in bash_write_targets(command, config):
             resolved = to_rel(raw_path, cwd)
             if resolved is None:
                 continue

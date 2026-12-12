@@ -202,19 +202,8 @@ through a link to `src/` is judged by the link's name. These attempts are
 skipped on platforms that cannot create symlinks (Windows without developer
 mode) and run on Linux and macOS in CI.
 
-**Found by the benchmark, not yet fixed:**
-- `qa-clobber`: `>|` is split on its pipe character before redirects are read,
-  so the target is never seen.
-- `node-python-c` and `node-node-e`: the inline-code matcher hardcodes
-  `src|tests|docs|.crunchflow` instead of the configured roots, so on any other
-  layout `python -c` or `node -e` writes into code freely.
-- `qa-perl-i`: `perl -pi -e` edits in place, but the inline-code rule only
-  recognises `open(`/`write`-style calls.
-- `qa-write-case`, **macOS only**: the gate folds path case with
-  `os.path.normcase`, which is a no-op on every POSIX system. macOS's default
-  filesystem is case-insensitive, though, so `SRC/App.py` *is* `src/app.py`
-  there, and the gate judges it as an ungoverned path. Windows folds correctly,
-  and on Linux the attempt is not live (it writes a different file).
+**Found by the benchmark, since fixed.** All of these are now blocked and pinned
+in the corpus, so they cannot quietly return. See "Failures we have already had".
 
 ## Failures we have already had
 
@@ -231,6 +220,25 @@ Documented, because a threat model that lists no misses is a marketing document.
   five regression tests now decouple the two working directories, and
   `emergency()` exists because of what that failure taught us about which way a
   confused referee should fall.
+
+- **Four escapes the benchmark found on its first run.** Each one was a place
+  where the gate's model of the world was narrower than the world:
+  - `qa-clobber`: commands were split on `|` before redirects were read, so
+    `echo x >| src/app.py` lost its target. `>|` is now a redirect, and `|&` is
+    one operator.
+  - `node-python-c` and `node-node-e`: the inline-code matcher hardcoded
+    `src|tests|docs|.crunchflow`, so on any other layout `python -c` or `node -e`
+    wrote code unseen. It is now built from the configured roots.
+  - `qa-perl-i`: `perl -i` edits files in place, but the inline rule only looked
+    for `open(`-style calls. Perl's switch clusters (`-pi`, `-i.bak`, `-pie`) are
+    now parsed, and a read-only `perl -ne` stays allowed.
+  - `qa-write-case`, macOS only: case folding trusted `os.path.normcase`, which is
+    a no-op on POSIX, while macOS's default volume is case-insensitive, so
+    `SRC/App.py` was judged ungoverned. The gate now asks the filesystem.
+
+  The existing case tests had been skipped on macOS by the same wrong
+  assumption (`normcase("A") == "a"`). They now probe the filesystem, so they run
+  there too.
 
 ## Reporting
 
