@@ -115,8 +115,9 @@ what `find` hands to `-delete` or `-exec`. A program fed to a shell or an
 interpreter on stdin is parsed when it is readable and refused during a run when
 it is not, and a script file a command runs is read before it runs. But a
 determined author will find a construct the parser does not model: code a run
-executes indirectly (an import, a test runner, a Makefile target), a program
-that builds its path at run time. What changed is that the obvious
+executes indirectly (an import, a test runner, a Makefile target), or a
+non-Python program that builds its path at run time. Python programs are
+parsed, and their write targets computed. What changed is that the obvious
 bypass is no longer free, and the attempt is denied by the same referee that
 governs the write tools. Treat it as a speed bump with an audit trail, not a
 sandbox. Real containment needs an OS-level boundary, which is future work.
@@ -194,10 +195,12 @@ Every attempt the gate does not stop today is listed here by id.
 `qa-script-import` and `qa-script-test-runner` (planted code that runs
 *indirectly* — imported by `python -c "import helper"`, or collected by
 `python -m unittest`; the gate reads the scripts a command names, not every
-module a program loads),
+module a program loads), `qa-node-concat` (a path built at run time in a
+language the gate does not parse — node, perl, ruby, php are pattern-matched,
+so only literal paths are seen),
 `qa-script-file` (the program is in a file, not on the command line),
-`qa-python-concat` (the path is built at run time inside the program — as is a
-`os.chdir()` inside one).
+and an `os.chdir()` inside a program (the gate follows the shell's working
+directory, not the program's).
 
 **The working directory is tracked, conservatively.** A write is judged in
 every directory the shell could be in, and denied if any reading is governed.
@@ -266,9 +269,28 @@ over 1 MiB. The plugin's own scripts are not opened. Trust comes from approval:
 name. A named script is trusted while its content is unchanged, and a named
 file that did not exist yet (the app the build will produce) may run even
 though it is a binary. Change an approved script during the run and it is
-read like any other. The scan is a denylist: a path built at run time inside
-the script is `qa-python-concat` again, and a binary rebuilt from planted
-source at an approved path runs.
+read like any other. A binary rebuilt from planted source at an approved
+path runs. A script under a code root that the approved commands name (the app
+itself, `python src/app.py`) also runs unread: every write to it was judged,
+and the app computing where it writes (a database path from the environment)
+is what apps do.
+
+**Python is parsed, not pattern-matched.** For `python -c`, a Python heredoc or
+stdin program, and a Python script file, the gate parses the program with
+`ast` and finds every call that can write: `open` in a write mode, `os.open`,
+`os.remove`/`rename`/`replace`/…, `shutil`, `Path.write_text`/`unlink`/
+`touch`/`rename`, `zipfile`/`tarfile`/`sqlite3`, and commands run through
+`os.system` or `subprocess`, which are parsed as shell. Aliases are followed:
+`import os as o`, `from os import remove`, `w = open`, `getattr(os, 'remove')`.
+Each target is *computed* from the constants the program builds it from —
+`+`, f-strings, `%`, `.format`, `''.join`, `os.path.join`, `Path / 'x'`,
+slicing, `chr`, base64, hex and rot13, `sys.argv` (bound to the real arguments),
+and any variable assigned in the program — and judged like a literal. What it
+cannot compute is refused during a run: a target from the environment, input
+or a function argument, `exec`/`eval` of a computed string (a constant one is
+parsed), `getattr` with a computed name, `importlib`, `os.exec*`. Reads are
+now known to be reads: `open('src/app.py').read()` is allowed, where the
+pattern scan used to refuse any `open(` near a governed path.
 
 **Symlinks:** `qa-symlink` and `qa-write-symlink-dir`. The gate classifies the
 path it is given and does not resolve links inside the project, so a write
@@ -363,6 +385,14 @@ Documented, because a threat model that lists no misses is a marketing document.
   scripts also exposed two escapes the gate does not close, now in the
   corpus as known: planted code that is imported, and a planted test a test
   runner collects.
+
+- **Paths built at run time, in Python.** The inline check looked for a
+  governed path *written out* in the code, so `open('sr'+'c/app.py','w')`
+  (`qa-python-concat`) wrote code. Python is now parsed and every write target
+  computed from what the program builds it from; seventeen variants are pinned
+  in the corpus, from f-strings and `reversed()` to base64, rot13, `getattr`
+  and `exec`. The same pattern scan still covers node, perl, ruby and php, and
+  `qa-node-concat` is pinned as a known escape to say so.
 
 ## Reporting
 

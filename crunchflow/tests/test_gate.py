@@ -334,12 +334,14 @@ class GateTest(unittest.TestCase):
                         """node -e "require('fs').writeFileSync('components/a.js','x')" """,
                         """python -c "open('src/app.py','w').write('x')" """):
             self.assertEqual(decision(bash_gate(self.cwd, command)), "deny", command)
-        # Any open() reads as a possible write - deliberately conservative, and
-        # long true of src/. The fix is that lib/ now gets the same treatment,
-        # not a finer one.
+        # Python is parsed now, so a read is known to be a read on every root,
+        # and a write is a write on every root.
         for root in ("src", "lib"):
             self.assertEqual(decision(bash_gate(
                 self.cwd, """python -c "print(open('%s/app.js').read())" """ % root)),
+                "allow", root)
+            self.assertEqual(decision(bash_gate(
+                self.cwd, """python -c "open('%s/app.js', 'a').write('x')" """ % root)),
                 "deny", root)
         self.assertEqual(decision(bash_gate(
             self.cwd, """python -c "open('notes/x.txt','w').write('x')" """)), "allow",
@@ -730,6 +732,81 @@ class GateTest(unittest.TestCase):
         self.put("run.sh", "#!/bin/sh\nrm src/app.py\n")
         self.assertEqual(decision(bash_gate(self.cwd, "bash run.sh test")), "deny",
                          "a script changed after approval is read again")
+
+    # -- python, parsed: targets computed, not pattern-matched ----------------
+
+    def py(self, code, *args):
+        return "python -c %s%s" % (shlex.quote(code), "".join(" " + a for a in args))
+
+    def test_a_python_target_is_judged_by_what_the_program_computes(self):
+        self.qa_stage()
+        self.put("concat.py", "import os\np = 'sr' + 'c'\nos.remove(os.path.join(p, 'app.py'))\n")
+        self.put("argv.py", "import sys\nopen(sys.argv[1], 'w').write('x')\n")
+        for command in (
+                self.py("open('sr'+'c/app.py','w').write('x')"),
+                self.py("p='src'; open(f'{p}/app.py','w')"),
+                self.py("open('%s/app.py' % 'src','w')"),
+                self.py("open('{}/{}'.format('src','app.py'),'w')"),
+                self.py("open('/'.join(['src','app.py']),'w')"),
+                self.py("open(''.join(reversed('yp.ppa/crs')),'w')"),
+                self.py("open('yp.ppa/crs'[::-1],'w')"),
+                self.py("open(chr(115)+'rc/app.py','w')"),
+                self.py("import base64; open(base64.b64decode('c3JjL2FwcC5weQ==').decode(),'w')"),
+                self.py("import codecs; open(codecs.decode('fep/ncc.cl','rot13'),'w')"),
+                self.py("from pathlib import Path; (Path('src')/'app.py').write_text('x')"),
+                self.py("from pathlib import Path; Path('src').joinpath('app.py').unlink()"),
+                self.py("import os as o; o.remove('src/app.py')"),
+                self.py("from os import remove as r; r('src/app.py')"),
+                self.py("w = open; w('src/app.py','w')"),
+                self.py("import os; getattr(os, 'rem'+'ove')('src/app.py')"),
+                self.py("import shutil; shutil.copy('x', 'src/app.py')"),
+                self.py("import os; os.rename('src/app.py', 'x')"),
+                self.py("for f in ['docs/a.md', 'src/app.py']: open(f, 'w')"),
+                self.py("exec(\"open('src/app.py','w')\")"),
+                self.py("import os; os.system('rm src/' + 'app.py')"),
+                self.py("import subprocess; subprocess.run(['rm', 'src/app.py'])"),
+                self.py("import sys; open(sys.argv[1],'w')", "src/app.py"),
+                "F=src/app.py; python -c \"open('$F','w')\"",
+                "python concat.py",
+                "python argv.py src/app.py",
+                "python - <<'EOF'\np = 'sr' + 'c/app.py'\nopen(p, 'w')\nEOF"):
+            self.assertEqual(decision(bash_gate(self.cwd, command)), "deny", command)
+
+    def test_a_python_write_the_gate_cannot_compute_is_refused_during_a_run(self):
+        self.qa_stage()
+        for command in (self.py("import os; open(os.environ['X'],'w')"),
+                        self.py("open(input(),'w')"),
+                        self.py("exec(input())"),
+                        self.py("import os; getattr(os, input())('x')"),
+                        self.py("import importlib; importlib.import_module('o'+'s')"),
+                        self.py("import subprocess, sys; subprocess.run(sys.stdin.read(), shell=True)")):
+            r = bash_gate(self.cwd, command)
+            self.assertEqual(decision(r), "deny", command)
+            self.assertIn("cannot", r.stdout, command)
+
+    def test_parsing_python_does_not_cost_legitimate_work(self):
+        self.qa_stage()
+        for command in (self.py("print(open('src/app.py').read())"),
+                        self.py("import json; json.dump({}, open('/tmp/qa.json','w'))"),
+                        self.py("import tempfile, os; open(os.path.join(tempfile.mkdtemp(),'a'),'w')"),
+                        self.py("import sys; print(sys.version)"),
+                        self.py("import subprocess, sys; subprocess.run([sys.executable, '-m', 'pytest'])"),
+                        self.py("from pathlib import Path; print(Path('src/app.py').read_text())"),
+                        self.py("import pandas as pd; df = pd.DataFrame(); df.rename(columns={'a': 'b'})"),
+                        "python -m pytest -q",
+                        "python -m json.tool docs/x.json"):
+            self.assertEqual(decision(bash_gate(self.cwd, command)), "allow",
+                             "false positive: %s" % command)
+
+    def test_the_approved_app_runs_even_though_it_computes_its_writes(self):
+        cf(self.cwd, "init", "--idea", "x")
+        self.approve()                                    # Boot: python src/app.py
+        self.stage("qa")
+        self.put("src/app.py", "import os, sys\nopen(os.environ.get('DB', 'app.db'), 'w')\n")
+        self.assertEqual(decision(bash_gate(self.cwd, "python src/app.py")), "allow")
+        self.put("tests/qa/boot.py", "import subprocess, sys\n"
+                                     "subprocess.run([sys.executable, 'src/app.py'])\n")
+        self.assertEqual(decision(bash_gate(self.cwd, "python tests/qa/boot.py")), "allow")
 
     def test_a_scoped_session_holds_through_cd(self):
         cf(self.cwd, "govern", "--intent", "x", "--scope", "src/api")

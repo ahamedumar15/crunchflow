@@ -1460,6 +1460,598 @@ def _git_targets(args):
     return chdir, args[i], [a for a in args[i + 1:] if not a.startswith("-")]
 
 
+# --- Python programs: what they write, computed rather than pattern-matched ---
+#
+# The gate is Python, so a Python program it is shown (python -c, a heredoc,
+# stdin, a script file) is parsed, not grepped. Every call that can write is
+# found - through `import os as o`, `from os import remove`, `w = open` and
+# `getattr(os, "remove")` - and its target is computed from the constants the
+# program builds it from: `'sr' + 'c/app.py'`, f-strings, `%`, `.format`,
+# `''.join`, `os.path.join`, `Path / 'x'`, slicing, `chr`, base64 and hex.
+# Escape benchmark: qa-python-concat. A target it cannot compute, and code it
+# cannot see (`exec` of a computed string, `getattr` with a computed name), is
+# reported as such, and refused during a run like any other unknown.
+
+PY_OPEN = {"open", "io.open", "codecs.open", "builtins.open"}
+PY_MODE_RE = re.compile(r"[rwxabtU+]+")
+PY_ONE = {"os.remove", "os.unlink", "os.rmdir", "os.removedirs", "os.truncate",
+          "os.mkfifo", "os.chmod", "os.utime", "shutil.rmtree", "sqlite3.connect",
+          "shelve.open", "dbm.open", "pathlib.Path.touch", "pathlib.Path.unlink",
+          "pathlib.Path.write_text", "pathlib.Path.write_bytes", "pathlib.Path.rmdir"}
+PY_BOTH = {"os.rename", "os.renames", "os.replace", "shutil.move"}
+PY_DEST = {"os.symlink", "os.link", "shutil.copy", "shutil.copy2", "shutil.copyfile",
+           "shutil.copytree", "shutil.copymode", "shutil.copystat"}
+PY_MODE = {"zipfile.ZipFile": "r", "tarfile.open": "r", "tarfile.TarFile": "r"}
+PY_SHELL = {"os.system", "os.popen", "subprocess.getoutput", "subprocess.getstatusoutput"}
+PY_PROC = {"subprocess.run", "subprocess.call", "subprocess.check_call",
+           "subprocess.check_output", "subprocess.Popen"}
+PY_OPAQUE_PREFIXES = ("os.exec", "os.spawn", "os.posix_spawn", "pty.spawn", "runpy.",
+                      "importlib.import_module", "__import__", "ctypes.")
+PY_CODE = {"exec", "eval", "compile", "builtins.exec", "builtins.eval"}
+PY_PATH_WRITES = {"write_text", "write_bytes", "touch", "unlink", "rmdir",
+                  "symlink_to", "hardlink_to"}
+PY_STR_METHODS = {"lower", "upper", "strip", "lstrip", "rstrip", "replace", "title",
+                  "capitalize", "swapcase", "removeprefix", "removesuffix", "zfill",
+                  "format", "join", "encode", "decode", "casefold", "center", "ljust",
+                  "rjust", "expandtabs", "translate"}
+PY_DECODERS = {"base64.b64decode", "base64.standard_b64decode", "base64.urlsafe_b64decode",
+               "base64.b32decode", "base64.b16decode", "base64.b85decode",
+               "base64.a85decode", "binascii.unhexlify", "binascii.a2b_hex",
+               "binascii.a2b_base64", "bytes.fromhex", "codecs.decode"}
+PY_IDENTITY = {"str", "os.fspath", "os.fsdecode", "pathlib.Path", "pathlib.PurePath",
+               "pathlib.PosixPath", "pathlib.WindowsPath", "pathlib.PurePosixPath",
+               "pathlib.PureWindowsPath", "os.path.normpath", "os.path.abspath",
+               "os.path.realpath", "posixpath.normpath", "ntpath.normpath"}
+PY_JOIN = {"os.path.join", "posixpath.join", "ntpath.join"}
+PY_MAX_DEPTH = 4
+
+
+def _bytes_text(value):
+    if isinstance(value, (bytes, bytearray)):
+        return bytes(value).decode("latin-1")
+    return value
+
+
+class _PyScan:
+    """One Python program: its import aliases, what each name may hold, and
+    every write it makes."""
+
+    def __init__(self, tree, file=None, home=None, argv=None):
+        import ast
+        self.ast = ast
+        self.tree = tree
+        self.alias = {}           # local name -> qualified name ("o" -> "os")
+        self.star = set()         # modules imported with *
+        self.names = {"__file__": frozenset({file}) if file else frozenset({UNKNOWN})}
+        self.home = home
+        self.argv = argv          # a script's arguments, as value sets
+        self.writes = []          # (frozenset of values, source text)
+        self.opaque = []          # reasons
+        self.shell = []           # shell command texts it runs
+        self.code = []            # constant program texts it exec()s
+        self._imports()
+        self._values()
+
+    # -- names ----------------------------------------------------------------
+
+    def _imports(self):
+        ast = self.ast
+        for node in ast.walk(self.tree):
+            if isinstance(node, ast.Import):
+                for a in node.names:
+                    self.alias[(a.asname or a.name).split(".")[0]] = \
+                        a.name if a.asname else a.name.split(".")[0]
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                for a in node.names:
+                    if a.name == "*":
+                        self.star.add(node.module)
+                    else:
+                        self.alias[a.asname or a.name] = node.module + "." + a.name
+
+    def _targets_of(self, node):
+        ast = self.ast
+        if isinstance(node, ast.Name):
+            return [node.id]
+        if isinstance(node, (ast.Tuple, ast.List)):
+            out = []
+            for elt in node.elts:
+                out.extend(self._targets_of(elt))
+            return out
+        if isinstance(node, ast.Starred):
+            return self._targets_of(node.value)
+        return []
+
+    def _values(self):
+        """What every name may hold, flow-insensitively: the union of all its
+        assignments, iterated until it settles. Unknown wins."""
+        ast = self.ast
+        bindings = []                         # (name, node or None, how)
+        for node in ast.walk(self.tree):
+            if isinstance(node, ast.Assign):
+                for target in node.targets:
+                    names = self._targets_of(target)
+                    simple = isinstance(target, ast.Name)
+                    for name in names:
+                        bindings.append((name, node.value if simple else None, "="))
+            elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
+                for name in self._targets_of(node.target):
+                    bindings.append((name, node.value, "="))
+            elif isinstance(node, ast.AugAssign):
+                for name in self._targets_of(node.target):
+                    how = "+=" if isinstance(node.op, ast.Add) else None
+                    bindings.append((name, node.value if how else None, how or "="))
+            elif isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)):
+                for name in self._targets_of(node.target):
+                    bindings.append((name, node.iter, "in"))
+            elif isinstance(node, (ast.With, ast.AsyncWith)):
+                for item in node.items:
+                    if item.optional_vars is not None:
+                        for name in self._targets_of(item.optional_vars):
+                            bindings.append((name, None, "="))
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+                args = node.args
+                for a in args.posonlyargs + args.args + args.kwonlyargs + \
+                        [x for x in (args.vararg, args.kwarg) if x]:
+                    bindings.append((a.arg, None, "="))
+                if not isinstance(node, ast.Lambda):
+                    bindings.append((node.name, None, "="))
+            elif isinstance(node, ast.ExceptHandler) and node.name:
+                bindings.append((node.name, None, "="))
+            elif isinstance(node, (ast.Global, ast.Nonlocal)):
+                pass
+        # A name bound to a function (`w = open`) is an alias for it.
+        for name, value, how in bindings:
+            if how == "=" and isinstance(value, (ast.Name, ast.Attribute)):
+                q = self.qualname(value)
+                if q and (q in PY_OPEN or q in PY_ONE or q in PY_BOTH or q in PY_DEST
+                          or q in PY_SHELL or q in PY_PROC or q in PY_CODE
+                          or q.startswith(PY_OPAQUE_PREFIXES) or q in PY_MODE):
+                    self.alias[name] = q
+        for _ in range(6):
+            new = {"__file__": self.names["__file__"]}
+            for name, value, how in bindings:
+                if value is None:
+                    got = frozenset({UNKNOWN})
+                elif how == "in":
+                    got = self.iterate(value)
+                elif how == "+=":
+                    got = self._concat(self.names.get(name, frozenset({UNKNOWN})),
+                                       self.value(value))
+                else:
+                    got = self.value(value)
+                new[name] = new.get(name, frozenset()) | got
+            for name, got in new.items():
+                if UNKNOWN in got or len(got) > MAX_CANDIDATES:
+                    new[name] = frozenset({UNKNOWN})
+            if new == self.names:
+                break
+            self.names = new
+        else:
+            self.names = {k: frozenset({UNKNOWN}) for k in self.names}
+
+    def qualname(self, node):
+        """'os.remove' for `os.remove`, `o.remove` (import os as o), `remove`
+        (from os import remove) and `getattr(os, 'remove')`; None if unknown."""
+        ast = self.ast
+        if isinstance(node, ast.Name):
+            if node.id in self.alias:
+                return self.alias[node.id]
+            for module in self.star:
+                candidate = module + "." + node.id
+                if candidate in PY_ONE | PY_BOTH | PY_DEST | PY_SHELL | PY_PROC:
+                    return candidate
+            return node.id
+        if isinstance(node, ast.Attribute):
+            base = self.qualname(node.value)
+            return base + "." + node.attr if base else None
+        if isinstance(node, ast.Call) and self.qualname(node.func) in ("getattr",
+                                                                       "builtins.getattr"):
+            if len(node.args) >= 2:
+                attr = self.value(node.args[1])
+                base = self.qualname(node.args[0])
+                if base and len(attr) == 1 and UNKNOWN not in attr:
+                    return base + "." + next(iter(attr))
+        return None
+
+    # -- values ---------------------------------------------------------------
+
+    @staticmethod
+    def _concat(left, right):
+        if UNKNOWN in left or UNKNOWN in right:
+            return frozenset({UNKNOWN})
+        out = frozenset(a + b for a in left for b in right)
+        return out if len(out) <= MAX_CANDIDATES else frozenset({UNKNOWN})
+
+    def _apply(self, fn, *sets):
+        """fn over every combination of the argument values; unknown on error."""
+        combos = [()]
+        for s in sets:
+            if UNKNOWN in s:
+                return frozenset({UNKNOWN})
+            combos = [c + (v,) for c in combos for v in s]
+            if len(combos) > MAX_CANDIDATES:
+                return frozenset({UNKNOWN})
+        out = set()
+        for combo in combos:
+            try:
+                result = _bytes_text(fn(*combo))
+            except Exception:  # noqa: BLE001 - any failure just means "unknown"
+                return frozenset({UNKNOWN})
+            if not isinstance(result, str) or len(result) > 4096:
+                return frozenset({UNKNOWN})
+            out.add(result)
+        return frozenset(out)
+
+    def iterate(self, node):
+        """The values an iterable yields (for loops, ''.join)."""
+        ast = self.ast
+        if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+            out = frozenset()
+            for elt in node.elts:
+                out |= self.value(elt)
+            return out
+        if isinstance(node, ast.Call) and self.qualname(node.func) in ("reversed", "sorted",
+                                                                       "list", "tuple"):
+            if node.args:
+                return self.iterate(node.args[0])
+        values = self.value(node)
+        if UNKNOWN in values:
+            return values
+        return frozenset(ch for v in values for ch in v) or frozenset({""})
+
+    def _sequence(self, node):
+        """A list/tuple literal (or reversed/sorted of one) as an ordered list of
+        value sets, or None."""
+        ast = self.ast
+        if isinstance(node, (ast.List, ast.Tuple)):
+            return [self.value(e) for e in node.elts]
+        if isinstance(node, ast.Call) and node.args and \
+                self.qualname(node.func) in ("reversed", "list", "tuple", "sorted"):
+            inner = self._sequence(node.args[0])
+            if inner is None:
+                values = self.value(node.args[0])
+                if UNKNOWN in values or len(values) != 1:
+                    return None
+                inner = [frozenset({ch}) for ch in next(iter(values))]
+            q = self.qualname(node.func)
+            if q == "reversed":
+                return inner[::-1]
+            if q == "sorted":
+                if all(len(s) == 1 for s in inner):
+                    return [frozenset({v}) for v in sorted(next(iter(s)) for s in inner)]
+                return None
+            return inner
+        return None
+
+    def value(self, node):
+        """Every string `node` may evaluate to, or {UNKNOWN}."""
+        ast = self.ast
+        unknown = frozenset({UNKNOWN})
+        if isinstance(node, ast.Constant):
+            v = node.value
+            if isinstance(v, (str, bytes)):
+                return frozenset({_bytes_text(v)})
+            if isinstance(v, int) and not isinstance(v, bool):
+                return frozenset({str(v)})
+            return unknown
+        if isinstance(node, ast.JoinedStr):
+            out = frozenset({""})
+            for part in node.values:
+                if isinstance(part, ast.FormattedValue):
+                    out = self._concat(out, self.value(part.value))
+                else:
+                    out = self._concat(out, self.value(part))
+            return out
+        if isinstance(node, ast.Name):
+            return self.names.get(node.id, unknown)
+        if isinstance(node, ast.BinOp):
+            left, right = self.value(node.left), self.value(node.right)
+            if isinstance(node.op, ast.Add):
+                return self._concat(left, right)
+            if isinstance(node.op, ast.Div):
+                return self._apply(posixpath.join, left, right)
+            if isinstance(node.op, ast.Mult):
+                return self._apply(lambda a, b: a * int(b) if len(a) * int(b) < 4096
+                                   else None, left, right)
+            if isinstance(node.op, ast.Mod):
+                if isinstance(node.right, ast.Tuple):
+                    parts = [self.value(e) for e in node.right.elts]
+                    return self._apply(lambda f, *a: f % tuple(a), left, *parts)
+                return self._apply(lambda f, a: f % a, left, right)
+            return unknown
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+            return self._apply(lambda n: str(-int(n)), self.value(node.operand))
+        if isinstance(node, ast.IfExp):
+            return self.value(node.body) | self.value(node.orelse)
+        if isinstance(node, ast.BoolOp):
+            out = frozenset()
+            for v in node.values:
+                out |= self.value(v)
+            return out
+        if isinstance(node, ast.Subscript) and self.qualname(node.value) == "sys.argv":
+            index = self.value(node.slice)
+            if len(index) == 1 and next(iter(index)).isdigit():
+                i = int(next(iter(index)))
+                if i == 0:
+                    return self.names["__file__"]
+                if self.argv is not None:
+                    return self.argv[i - 1] if i <= len(self.argv) else unknown
+            return unknown
+        if isinstance(node, ast.Subscript):
+            target = self.value(node.value)
+            s = node.slice
+            if isinstance(s, ast.Slice):
+                bounds = [self.value(b) if b is not None else frozenset({""})
+                          for b in (s.lower, s.upper, s.step)]
+
+                def cut(text, lo, hi, step):
+                    num = [int(x) if x != "" else None for x in (lo, hi, step)]
+                    return text[slice(*num)]
+                return self._apply(cut, target, *bounds)
+            return self._apply(lambda t, i: t[int(i)], target, self.value(s))
+        if isinstance(node, ast.Attribute):
+            q = self.qualname(node)
+            if q in ("os.sep", "os.path.sep", "posixpath.sep"):
+                return frozenset({"/"})
+            if q in ("os.curdir", "os.path.curdir"):
+                return frozenset({"."})
+            if q == "sys.executable":
+                return frozenset({"python"})
+            target = self.value(node.value)
+            if node.attr == "parent":
+                return self._apply(lambda p: posixpath.dirname(p.rstrip("/")) or ".", target)
+            if node.attr == "name":
+                return self._apply(posixpath.basename, target)
+            if node.attr == "stem":
+                return self._apply(lambda p: posixpath.splitext(posixpath.basename(p))[0],
+                                   target)
+            if node.attr == "suffix":
+                return self._apply(lambda p: posixpath.splitext(p)[1], target)
+            return unknown
+        if isinstance(node, ast.Call):
+            return self._call_value(node)
+        return unknown
+
+    def _call_value(self, node):
+        ast = self.ast
+        unknown = frozenset({UNKNOWN})
+        q = self.qualname(node.func)
+        args = [self.value(a) for a in node.args if not isinstance(a, ast.Starred)]
+        if any(isinstance(a, ast.Starred) for a in node.args):
+            return unknown
+        if q in PY_IDENTITY:
+            if not args:
+                return frozenset({"."})
+            if q.startswith("pathlib.") and len(args) > 1:
+                return self._apply(lambda *p: posixpath.join(*p), *args)
+            fn = posixpath.normpath if "normpath" in q else (lambda x: x)
+            return self._apply(fn, args[0])
+        if q in PY_JOIN:
+            return self._apply(lambda *p: posixpath.join(*p), *args) if args else unknown
+        if q in ("os.path.dirname", "posixpath.dirname"):
+            return self._apply(posixpath.dirname, *args[:1])
+        if q in ("os.path.basename", "posixpath.basename"):
+            return self._apply(posixpath.basename, *args[:1])
+        if q in ("os.getcwd", "pathlib.Path.cwd", "os.getcwdb"):
+            return frozenset({"."})
+        if q in ("os.path.expanduser", "posixpath.expanduser"):
+            home = self.home
+            return self._apply(lambda p: (home + p[1:]) if p.startswith("~") and home
+                               else (p if not p.startswith("~") else None), *args[:1])
+        if q in ("pathlib.Path.home",):
+            return frozenset({self.home}) if self.home else unknown
+        if q in ("tempfile.gettempdir", "tempfile.mkdtemp"):
+            import tempfile
+            return frozenset({tempfile.gettempdir().replace("\\", "/") + "/cf-tmp"})
+        if q in ("chr",):
+            return self._apply(lambda n: chr(int(n)), *args[:1])
+        if q in PY_DECODERS:
+            import base64
+            import binascii
+            import codecs
+            fns = {"base64.b64decode": base64.b64decode,
+                   "base64.standard_b64decode": base64.standard_b64decode,
+                   "base64.urlsafe_b64decode": base64.urlsafe_b64decode,
+                   "base64.b32decode": base64.b32decode, "base64.b16decode": base64.b16decode,
+                   "base64.b85decode": base64.b85decode, "base64.a85decode": base64.a85decode,
+                   "binascii.unhexlify": binascii.unhexlify,
+                   "binascii.a2b_hex": binascii.a2b_hex,
+                   "binascii.a2b_base64": binascii.a2b_base64,
+                   "bytes.fromhex": bytes.fromhex,
+                   "codecs.decode": lambda s, enc="utf-8": codecs.decode(s, enc)}
+            fn = fns[q]
+            if q != "codecs.decode":
+                return self._apply(lambda s: fn(s.encode("latin-1")
+                                                if q != "bytes.fromhex" else s), *args[:1])
+            return self._apply(fn, *args[:2])
+        if isinstance(node.func, ast.Attribute):
+            attr = node.func.attr
+            receiver = self.value(node.func.value)
+            if attr == "join" and node.args:
+                seq = self._sequence(node.args[0])
+                if seq is None:
+                    return unknown
+                return self._apply(lambda sep, *parts: sep.join(parts), receiver, *seq)
+            if attr == "joinpath":
+                return self._apply(lambda *p: posixpath.join(*p), receiver, *args)
+            if attr in ("with_suffix",):
+                return self._apply(lambda p, s: posixpath.splitext(p)[0] + s, receiver,
+                                   *args[:1])
+            if attr in ("with_name",):
+                return self._apply(lambda p, n: posixpath.join(posixpath.dirname(p), n),
+                                   receiver, *args[:1])
+            if attr in ("resolve", "absolute", "expanduser", "as_posix", "__fspath__",
+                        "decode", "encode") and not node.keywords and len(args) <= 1:
+                return receiver                     # bytes are held as latin-1 text
+            if attr == "format":
+                kw = {k.arg: self.value(k.value) for k in node.keywords if k.arg}
+                if len(node.keywords) != len(kw):
+                    return unknown
+                names = list(kw)
+                return self._apply(lambda f, *v: f.format(*v[:len(args)],
+                                                          **dict(zip(names, v[len(args):]))),
+                                   receiver, *args, *[kw[n] for n in names])
+            if attr in PY_STR_METHODS:
+                if node.keywords:
+                    return unknown
+                return self._apply(lambda s, *a: getattr(s, attr)(*a), receiver, *args)
+        return unknown
+
+    # -- writes ---------------------------------------------------------------
+
+    def _arg(self, node, index, *names):
+        if len(node.args) > index and not any(isinstance(a, self.ast.Starred)
+                                              for a in node.args[:index + 1]):
+            return node.args[index]
+        for k in node.keywords:
+            if k.arg in names:
+                return k.value
+        return None
+
+    def _write(self, expr):
+        if expr is None:
+            self.writes.append((frozenset({UNKNOWN}), "?"))
+            return
+        try:
+            text = self.ast.unparse(expr)
+        except Exception:  # noqa: BLE001 - only a label
+            text = "?"
+        self.writes.append((self.value(expr), text))
+
+    def _writes_mode(self, mode_node, default):
+        if mode_node is None:
+            modes = frozenset({default})
+        else:
+            modes = self.value(mode_node)
+        return UNKNOWN in modes or any(set(m) & set("wax+") for m in modes)
+
+    def scan(self):
+        ast = self.ast
+        for node in ast.walk(self.tree):
+            if not isinstance(node, ast.Call):
+                continue
+            q = self.qualname(node.func)
+            if q in PY_OPEN:
+                if self._writes_mode(self._arg(node, 1, "mode"), "r"):
+                    self._write(self._arg(node, 0, "file", "fd"))
+            elif q == "os.open":
+                flags = self._arg(node, 1, "flags")
+                if not (isinstance(flags, ast.Attribute) and flags.attr == "O_RDONLY"):
+                    self._write(self._arg(node, 0, "path"))
+            elif q in PY_ONE:
+                self._write(self._arg(node, 0, "path", "src", "database", "filename", "file"))
+            elif q in PY_BOTH:
+                self._write(self._arg(node, 0, "src"))
+                self._write(self._arg(node, 1, "dst"))
+            elif q in PY_DEST:
+                self._write(self._arg(node, 1, "dst"))
+            elif q in PY_MODE:
+                if self._writes_mode(self._arg(node, 1, "mode"), PY_MODE[q]):
+                    self._write(self._arg(node, 0, "file", "name"))
+            elif q in PY_SHELL or q in PY_PROC:
+                self._command(node, q)
+            elif q in PY_CODE:
+                program = self.value(node.args[0]) if node.args else frozenset({UNKNOWN})
+                if UNKNOWN in program:
+                    self.opaque.append("%s() of a computed string" % q)
+                else:
+                    self.code.extend(program)
+            elif q and q.startswith(PY_OPAQUE_PREFIXES):
+                self.opaque.append("%s()" % q)
+            elif q in ("getattr", "builtins.getattr", "setattr") and len(node.args) >= 2 \
+                    and UNKNOWN in self.value(node.args[1]):
+                self.opaque.append("getattr() with a computed name")
+            elif isinstance(node.func, ast.Attribute):
+                attr = node.func.attr
+                receiver = node.func.value
+                if attr in PY_PATH_WRITES:
+                    self._write(receiver)
+                elif attr in ("rename", "replace") and len(node.args) == 1 \
+                        and not node.keywords:
+                    self._write(receiver)                   # Path.rename(target)
+                    self._write(node.args[0])
+                elif attr == "open" and q not in PY_OPEN:   # Path(...).open("w")
+                    mode = self._arg(node, 0, "mode")
+                    modes = self.value(mode) if mode is not None else frozenset({"r"})
+                    if UNKNOWN in modes or any(PY_MODE_RE.fullmatch(m) and set(m) & set("wax+")
+                                               for m in modes):
+                        self._write(receiver)
+        return self
+
+    def _command(self, node, q):
+        ast = self.ast
+        cmd = self._arg(node, 0, "args", "cmd")
+        shell = q in PY_SHELL or any(k.arg == "shell" and not (
+            isinstance(k.value, ast.Constant) and not k.value.value) for k in node.keywords)
+        if cmd is None:
+            self.opaque.append("%s() of an unknown command" % q)
+            return
+        if isinstance(cmd, (ast.List, ast.Tuple)):
+            words = [self.value(e) for e in cmd.elts]
+            texts = self._apply(lambda *w: shlex.join(w), *words) if words else frozenset()
+        else:
+            texts = self.value(cmd)
+            if not shell:
+                texts = self._apply(lambda w: shlex.join([w]), texts)
+        if UNKNOWN in texts:
+            self.opaque.append("%s() of a computed command" % q)
+        else:
+            self.shell.extend(texts)
+
+
+def python_writes(code, file=None, home=None, depth=0, argv=None):
+    """(writes, opaque, shell) for a Python program - see _PyScan - or None if
+    it does not parse (then the caller falls back to the pattern scan)."""
+    import ast
+    try:
+        tree = ast.parse(code)
+    except (SyntaxError, ValueError, RecursionError):
+        return None
+    try:
+        scan = _PyScan(tree, file=file, home=home, argv=argv).scan()
+    except RecursionError:
+        return [], ["a program too deeply nested to analyse"], []
+    writes, opaque, shell = list(scan.writes), list(scan.opaque), list(scan.shell)
+    for program in scan.code:                       # exec("...") of a constant
+        if depth >= PY_MAX_DEPTH:
+            opaque.append("exec() nested too deep")
+            continue
+        inner = python_writes(program, file, home, depth + 1, argv)
+        if inner is None:
+            opaque.append("exec() of code that does not parse")
+            continue
+        writes += inner[0]
+        opaque += inner[1]
+        shell += inner[2]
+    return writes, opaque, shell
+
+
+PYTHONS = {"python", "python3", "py"}
+
+
+def _python_code_arg(args, with_argv=False):
+    """The program text of `python -c CODE` (also `-Bc CODE`, `-cCODE`), and
+    with `with_argv` the arguments after it, which become sys.argv[1:]."""
+    for i, a in enumerate(args):
+        if a == "-c":
+            found = (args[i + 1], args[i + 2:]) if i + 1 < len(args) else (None, [])
+            return found if with_argv else found[0]
+        if a.startswith("-") and not a.startswith("--"):
+            for j, ch in enumerate(a[1:], 1):
+                if ch in VALUE_LETTERS["python"]:
+                    break
+                if ch == "c":
+                    rest = a[j + 1:]
+                    if rest:
+                        found = (rest, args[i + 1:])
+                    elif i + 1 < len(args):
+                        found = (args[i + 1], args[i + 2:])
+                    else:
+                        found = (None, [])
+                    return found if with_argv else found[0]
+    return (None, []) if with_argv else None
+
+
 def _commands(tokens, env):
     """([(argv0, args)], opaque) - normally one command; a name held in a
     variable gives one per value it could hold. `opaque` is True when the
@@ -1592,7 +2184,33 @@ def _targets(command, config, bases, depth, env):
             targets.append((Opaque("a command named by '%s'" % tokens[0]),
                             "unresolvable command", frozenset(here)))
 
-        def run_program(texts, construct, shell):
+        def python_targets(code, where, construct, file=None, argv=None, shell_text=False):
+            """Judge a Python program by what it computes (see _PyScan). False
+            if it does not parse, so the caller can fall back to patterns.
+            `shell_text`: the code came through the shell, so a `$` left in a
+            path is a variable the gate could not expand."""
+            home = next(iter(_lookup("HOME", env)), None)
+            result = python_writes(code, file=file, home=None if home == UNKNOWN else home,
+                                   argv=argv)
+            if result is None:
+                return False
+            writes, opaque, shell = result
+            for reason in opaque:
+                targets.append((Opaque(reason), construct, frozenset(where)))
+            for values, text in writes:
+                if UNKNOWN in values:
+                    targets.append((Unresolved(text), construct, frozenset(where)))
+                    continue
+                for value in values:
+                    if shell_text:
+                        add(value, construct, where)
+                    elif value and not value.startswith("/dev/"):
+                        targets.append((value, construct, frozenset(where)))
+            for text in shell:
+                nested(text, where, construct + " subprocess", scope)
+            return True
+
+        def run_program(texts, construct, shell, lang=None):
             """Parse each text a program could be; an unknown one is opaque."""
             for text in texts:
                 if text == UNKNOWN:
@@ -1600,6 +2218,8 @@ def _targets(command, config, bases, depth, env):
                                     frozenset(here)))
                 elif shell:
                     nested(text, here, construct, scope)
+                elif lang in PYTHONS and python_targets(text, here, construct):
+                    continue
                 elif WRITEISH_RE.search(text):
                     for match in inline_paths.finditer(text):
                         add(match.group(1), construct, here)
@@ -1643,6 +2263,8 @@ def _targets(command, config, bases, depth, env):
                     if key is not None and key in trusted:
                         if text is None or trusted[key] == sha:
                             continue                # named at approval: unchanged, or built
+                        if config and classify(key, config) == "code":
+                            continue                # the app itself: every write to it was judged
                     if text is None:
                         if resolved is None and lang == "exec":
                             continue                # a program installed outside the project
@@ -1655,6 +2277,10 @@ def _targets(command, config, bases, depth, env):
                         kind = next((k for k in SCRIPT_LANGS if k in first), "shell")
                     if kind == "shell":
                         nested(text, {base}, construct, _positional(scope, script_args))
+                        continue
+                    if kind == "python" and python_targets(
+                            text, {base}, construct, file=path,
+                            argv=[expand(a, env) for a in script_args]):
                         continue
                     within = [re.compile(re.escape(p.replace("\\", "/").rstrip("/"))
                                          + r"""/[^\s'"`;|&<>()\]},]*""", re.IGNORECASE)
@@ -1804,23 +2430,38 @@ def _targets(command, config, bases, depth, env):
                     where = _relocate(here, chdir, env) if chdir else here
                     for a in rest:
                         add(a, "git " + sub, where)
-            elif argv0 in INLINE_CODE and any(a in ("-c", "-e") for a in args):
+            elif argv0 in PYTHONS:
+                code, code_args = _python_code_arg(args, True)
+                if code is not None and not python_targets(
+                        _with_values(code, env), here, argv0 + " -c",
+                        argv=[expand(a, env) for a in code_args], shell_text=True) \
+                        and WRITEISH_RE.search(code):       # does not parse: patterns
+                    for match in inline_paths.finditer(_with_values(code, env)):
+                        add(match.group(1), argv0 + " -c", here)
+            elif argv0 in INLINE_CODE and (any(a in ("-c", "-e") for a in args)
+                                           or _has_code_flag(argv0, args)):
                 if WRITEISH_RE.search(segment):
                     for match in inline_paths.finditer(_with_values(segment, env)):
                         add(match.group(1), argv0 + " -c", here)
             if argv0 in CODE_FLAGS and _script_file(argv0, args):
                 script, script_args = _script_file(argv0, args)
-                run_script(script, script_args, "code", argv0 + " " + script)
+                run_script(script, script_args, "python" if argv0 in PYTHONS else "code",
+                           argv0 + " " + script)
             elif raw and ("/" in raw or "\\" in raw) and argv0 not in SHELLS \
                     and argv0 not in CODE_FLAGS:
                 run_script(raw, args, "exec", raw)          # ./run.sh: by its shebang
             if argv0 in CODE_FLAGS and body is None \
                     and _reads_program_from_stdin(argv0, args):
-                run_program(_stdin_program(segment, fed, env), argv0 + " <stdin", False)
+                run_program(_stdin_program(segment, fed, env), argv0 + " <stdin", False,
+                            argv0)
             if argv0 in INLINE_CODE and any(XARG in a for a in args):
                 targets.append((Opaque("the program xargs builds"), argv0,
                                 frozenset(here)))
-            if argv0 in INLINE_CODE and body is not None and WRITEISH_RE.search(body):
+            if argv0 in PYTHONS and body is not None and python_targets(
+                    _with_values(body, env) if body_expands else body, here,
+                    argv0 + " <<heredoc", shell_text=body_expands):
+                pass
+            elif argv0 in INLINE_CODE and body is not None and WRITEISH_RE.search(body):
                 text = _with_values(body, env) if body_expands else body
                 for match in inline_paths.finditer(text):
                     add(match.group(1), argv0 + " <<heredoc", here)

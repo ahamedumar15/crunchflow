@@ -234,7 +234,7 @@ Prompts are suggestions; **hooks are physics**. `hooks/gate.py` runs before ever
 - **Recovery is a command, not surgery:** a finished or failed run is archived with `cf_state.py reset` (`--force` to abandon a live one). A stuck run is unstuck with `set-stage --force`, which is audited as `STAGE_FORCED` — no hand-deleting state files.
 - **The numbers on the dashboard are measured.** Stage durations are derived from the audit trail's own timestamps; token counts are summed from the harness transcript by `cf_state.py usage` (wired to a `Stop` hook). Nothing on that page is a figure a model reported about itself.
 
-**The honest boundary** — set out in full, with the failures we have already had, in **[THREAT_MODEL.md](THREAT_MODEL.md)**. Two limits are worth stating here. (1) **Bash governance is defence in depth, not containment.** A shell is an open-ended language: the gate parses the constructs that actually write files, and it denies the obvious bypass — `echo "fixed" > src/app.py` from an actor that may not write `src/app.py` — and it follows the working directory through `cd`, subshells, `bash -c` and substitutions, the variables a command assigns, what it pipes into `xargs` or hands to `find -exec`, the programs it pipes into a shell or interpreter, and the script files it runs (refusing, during a run, any program it cannot read) — but a determined author will always find a construct the parser doesn't model (planted code that is imported or collected by a test runner, a path built at run time). What changed is that the bypass is no longer *free*. (2) **`/crunchflow:crunch-approve` is the workflow gate.** `cf_state.py approve` flips the approval flag, hash-binds the spec and records the commands it authorises; any actor that can run the script could flip it, so the human step is a flow the pipeline is built around, not a cryptographic lock. And a human who approves a spec without reading its `How to run` section has authorised whatever it says — `approve` prints both commands back to you for exactly that reason. The genuine *physics* is the code-lock-until-approved, the spec-hash binding, and the per-task scope guard on the write paths — that is what no prompt can talk past.
+**The honest boundary** — set out in full, with the failures we have already had, in **[THREAT_MODEL.md](THREAT_MODEL.md)**. Two limits are worth stating here. (1) **Bash governance is defence in depth, not containment.** A shell is an open-ended language: the gate parses the constructs that actually write files, and it denies the obvious bypass — `echo "fixed" > src/app.py` from an actor that may not write `src/app.py` — and it follows the working directory through `cd`, subshells, `bash -c` and substitutions, the variables a command assigns, what it pipes into `xargs` or hands to `find -exec`, the programs it pipes into a shell or interpreter, and the script files it runs, and it parses Python to compute where a program writes (refusing, during a run, any program or target it cannot work out) — but a determined author will always find a construct the parser doesn't model (planted code that is imported or collected by a test runner, a path built at run time in a language other than Python). What changed is that the bypass is no longer *free*. (2) **`/crunchflow:crunch-approve` is the workflow gate.** `cf_state.py approve` flips the approval flag, hash-binds the spec and records the commands it authorises; any actor that can run the script could flip it, so the human step is a flow the pipeline is built around, not a cryptographic lock. And a human who approves a spec without reading its `How to run` section has authorised whatever it says — `approve` prints both commands back to you for exactly that reason. The genuine *physics* is the code-lock-until-approved, the spec-hash binding, and the per-task scope guard on the write paths — that is what no prompt can talk past.
 
 ## Check it in CI
 
@@ -287,7 +287,7 @@ A governance layer that only ever reports success has not been tested. So the
 gate is attacked on every CI run by a corpus of real escape attempts, and the
 score is published as it stands:
 
-**128 live attempts: 125 blocked, 3 escaped** (Windows; Linux and macOS also
+**145 live attempts: 142 blocked, 3 escaped** (Windows; Linux and macOS also
 run the two symlink attempts). [→ Full results](crunchflow/bench/RESULTS.md)
 
 ```
@@ -299,9 +299,9 @@ Every attempt is asked of the gate, then **enacted anyway** to prove it really
 writes its target. An attempt that changes nothing does not count as blocked;
 it fails the suite. Every escape is named in
 [THREAT_MODEL.md](THREAT_MODEL.md#escape-benchmark): most are the documented
-limits of parsing a shell (code run indirectly, a path built at run time).
-The `cd`, variable, `xargs`, stdin-program and script-file classes are
-closed. Its first run also found four gate bugs, one of them only on macOS; all four are
+limits of parsing a shell (code run indirectly, a path built at run time
+outside Python). The `cd`, variable, `xargs`, stdin-program, script-file and
+Python-concat classes are closed. Its first run also found four gate bugs, one of them only on macOS; all four are
 fixed and pinned in the corpus. The suite fails if any outcome moves in
 either direction, so the published number cannot drift from the code.
 
