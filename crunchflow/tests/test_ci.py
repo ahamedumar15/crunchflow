@@ -235,12 +235,18 @@ class CiCheckTest(unittest.TestCase):
         r = ci(self.cwd, ["src/backdoor.py", RECEIPT, TRAIL])
         self.assertNotIn("::error", r.stdout)
 
-    def test_json_output(self):
+    def test_json_output_stays_pure_json_even_inside_actions(self):
+        """Caught by CI itself: GITHUB_ACTIONS=true on the runner put ::error
+        annotations after the JSON on stdout. A --json caller is a program."""
         self.finished_pipeline()
+        summary = os.path.join(self.cwd, "summary.md")
+        env = dict(os.environ, GITHUB_ACTIONS="true", GITHUB_STEP_SUMMARY=summary)
         r = subprocess.run([sys.executable, CI, "check", "--changed-files", "-", "--json"],
                            cwd=self.cwd, input="src/backdoor.py\n", capture_output=True,
-                           text=True)
+                           text=True, env=env)
         result = json.loads(r.stdout)
+        self.assertNotIn("::error", r.stdout)
+        self.assertTrue(os.path.exists(summary), "the step summary is still written")
         self.assertEqual(result["out_of_scope"], ["src/backdoor.py"])
         self.assertEqual(result["receipt"]["kind"], "pipeline")
 

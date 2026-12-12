@@ -202,14 +202,18 @@ def report_markdown(result):
     return "\n".join(lines) + "\n"
 
 
-def emit_github(result, path_prefix):
-    """Annotations on the PR, and the step summary, when running in Actions."""
+def emit_github(result, path_prefix, annotate=True):
+    """Annotations on the PR, and the step summary, when running in Actions.
+
+    Annotations are workflow commands on stdout, so `--json` turns them off:
+    its stdout is for a program to parse, and must stay pure JSON.
+    """
     if os.environ.get("GITHUB_ACTIONS") != "true":
         return
-    for path in result["out_of_scope"]:
+    for path in (result["out_of_scope"] if annotate else []):
         print("::error file=%s::%s is outside every scope the run's receipt records"
               % (path_prefix + path, path))
-    for p in result["problems"]:
+    for p in (result["problems"] if annotate else []):
         if not p.endswith("outside the receipt's scopes"):
             print("::error::%s" % p.replace("\n", " "))
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
@@ -253,7 +257,7 @@ def main(argv=None):
     else:
         print(report_text(result))
     prefix = os.path.relpath(project).replace("\\", "/")
-    emit_github(result, "" if prefix == "." else prefix + "/")
+    emit_github(result, "" if prefix == "." else prefix + "/", annotate=not args.json)
     return 1 if result["problems"] else 0
 
 
