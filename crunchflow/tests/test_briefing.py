@@ -281,6 +281,28 @@ class BriefingTest(unittest.TestCase):
         view = self.view_for("tests/test_app.py")
         self.assertEqual(view["mode"], "new")
 
+    def test_a_project_with_no_code_yet_can_still_be_briefed(self):
+        """Greenfield: nothing exists under a governed root, so the symbols
+        index is "n/a" - not stale, not missing. That used to refuse the
+        briefing ("symbols.json is n/a"), so the first developer task of a
+        project built from scratch could never be briefed and the run stalled
+        at the build stage. There is nothing to index; every file is new."""
+        self.stand_up(app=None)
+        data = brief_json(self.cwd, "developer", "--task", "T1")
+        self.assertEqual([c["id"] for c in data["acceptance_criteria"]],
+                         ["AC-1.1", "AC-1.2"])
+        self.assertEqual({v["path"]: v["mode"] for v in data["files"]},
+                         {"src/app.py": "new", "tests/test_app.py": "new"})
+
+    def test_only_the_symbols_index_may_be_absent(self):
+        """The greenfield pass is narrow: an index the briefing cannot do
+        without (the tasks it scopes) still refuses when it cannot be built."""
+        self.stand_up(app=None)
+        os.remove(os.path.join(self.cwd, "docs", "03-tasks.md"))
+        result = brief(self.cwd, "developer", "--task", "T1")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("cannot brief", result.stderr)
+
     def view_for(self, path):
         data = brief_json(self.cwd, "developer", "--task", "T1")
         return next(v for v in data["files"] if v["path"] == path)

@@ -81,6 +81,11 @@ def ensure_index(base, kinds):
                 "briefing would be the way round it. Restore the approved bytes "
                 "(cf_state.py verify-spec) or have a human re-approve."
                 % cf_index.FILENAMES[kind])
+        if kind == "symbols" and status == "n/a":
+            # Greenfield: no governed source exists yet, so there is nothing to
+            # index. Every allowed file is then a file to be created.
+            out[kind] = {"kind": "symbols", "files": []}
+            continue
         if status != "ok" or data is None:
             raise CannotBrief("%s is %s - cannot brief from it."
                               % (cf_index.FILENAMES[kind], status))
