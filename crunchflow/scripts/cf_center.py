@@ -26,7 +26,7 @@ view cannot tell different stories.
 
 **This is a reader.** It opens state.json, audit.jsonl and the context indices,
 and opens nothing for writing. It cannot approve a spec, move a stage, or widen
-a scope; the server binds 127.0.0.1 only and serves four read-only GET routes
+a scope; the server binds 127.0.0.1 only and serves five read-only GET routes
 and nothing else - no POST, no PUT, no DELETE, and no file from the project
 directory. The page proves governance - it is not part of it, and it must never
 become a way round it.
@@ -53,6 +53,7 @@ DEFAULT_PORT = 8787
 PID_BASENAME = "command-center.pid"
 POLL_SECONDS = 1.0
 HEARTBEAT_SECONDS = 15
+POLL_VIEWER_SECONDS = 3.0   # a polling page (no stream) counts as open this long
 
 # The page below is a renderer. Every number on it was derived in
 # cf_events.py under test; nothing here recomputes a fact, so the page
@@ -1060,16 +1061,31 @@ def make_server(address, handler):
 
 def serve(port=DEFAULT_PORT, cwd=None, open_browser_when_up=False,
           demo=False):
-    """A read-only localhost server. Two routes, no writes, no other paths.
+    """A read-only localhost server. GET routes only, no writes, no other paths.
 
     Deliberately not a static file server: it will not hand out anything from
-    the project directory. `/` renders the page and `/api/model` returns the
-    event model. Bound to 127.0.0.1 so it is not reachable off the machine.
+    the project directory. `/` renders the page, `/api/model`, `/api/frames`
+    and `/api/stream` carry the event model, and `/api/viewers` says how many
+    tabs are watching - so a second command reuses the open tab instead of
+    opening another. Bound to 127.0.0.1 so it is not reachable off the machine.
     """
     from http.server import BaseHTTPRequestHandler
     from urllib.parse import urlparse, parse_qs
 
     base = cwd or os.getcwd()
+    # Who is watching: open streams, the last poll, and a probe generation that
+    # makes every stream write at once, so a tab that has closed is found out
+    # (a dead socket only says so when written to).
+    watch = {"streams": 0, "last_poll": 0.0, "probe": 0, "lock": threading.Lock()}
+
+    def viewers():
+        for _ in range(2):                    # the first write to a closed tab can
+            with watch["lock"]:               # still succeed; the second cannot
+                watch["probe"] += 1
+            time.sleep(POLL_SECONDS + 0.2)
+        with watch["lock"]:
+            polling = time.time() - watch["last_poll"] < POLL_VIEWER_SECONDS
+            return watch["streams"] + (1 if polling else 0)
 
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -1088,6 +1104,8 @@ def serve(port=DEFAULT_PORT, cwd=None, open_browser_when_up=False,
             if route.path in ("/", "/index.html"):
                 self._send(render(base, live=True, demo=demo), "text/html")
             elif route.path == "/api/model":
+                with watch["lock"]:
+                    watch["last_poll"] = time.time()
                 since = parse_qs(route.query).get("since", ["0"])[0]
                 try:
                     since = int(since)
@@ -1099,7 +1117,15 @@ def serve(port=DEFAULT_PORT, cwd=None, open_browser_when_up=False,
                 self._send(json.dumps(cf_events.frames(base)),
                            "application/json")
             elif route.path == "/api/stream":
-                self._stream(base)
+                with watch["lock"]:
+                    watch["streams"] += 1
+                try:
+                    self._stream(base)
+                finally:
+                    with watch["lock"]:
+                        watch["streams"] -= 1
+            elif route.path == "/api/viewers":
+                self._send(json.dumps({"viewers": viewers()}), "application/json")
             else:
                 self.send_error(404)
 
@@ -1122,10 +1148,14 @@ def serve(port=DEFAULT_PORT, cwd=None, open_browser_when_up=False,
             self.end_headers()
 
             since, signature, quiet = 0, None, 0
+            probed = watch["probe"]
             while True:
                 current = _audit_signature(base)
                 message = None
-                if current != signature or since == 0:
+                if watch["probe"] != probed:
+                    probed = watch["probe"]
+                    message = ": ping\n\n"           # is this tab still there?
+                if message is None and (current != signature or since == 0):
                     signature = current
                     data = cf_events.model(base, since=since)
                     if data["events"] or since == 0:
@@ -1284,6 +1314,17 @@ def open_browser(port):
         return False
 
 
+def viewer_count(port, timeout=6.0):
+    """How many storyboard tabs the server on `port` has open, or None if it
+    cannot say (an older server without the route, or no answer)."""
+    from urllib.request import urlopen
+    try:
+        with urlopen("http://127.0.0.1:%d/api/viewers" % port, timeout=timeout) as r:
+            return int(json.loads(r.read().decode("utf-8"))["viewers"])
+    except Exception:                         # noqa: BLE001 - unknown means "open one"
+        return None
+
+
 def launch(cwd=None, port=None):
     """Bring the live storyboard up in front of the human. Always returns 0.
 
@@ -1309,9 +1350,14 @@ def launch(cwd=None, port=None):
     # earlier command is exactly what we want to reuse rather than rival.
     if not wait_for_port(port):
         return 0
+    # One storyboard, not one per command: a tab that is still open is already
+    # showing this run live, so another would only be a duplicate. Open one
+    # when nobody is watching - the first command, or the human closed it.
+    watching = None if fresh else viewer_count(port)
     print("CrunchFlow Storyboard  ->  http://127.0.0.1:%d%s"
-          % (port, "" if fresh else "  (already running)"))
-    if settings.get("open_browser") is not False:
+          % (port, "" if fresh else "  (already open in your browser)" if watching
+             else "  (already running)"))
+    if settings.get("open_browser") is not False and not watching:
         open_browser(port)
     return 0
 

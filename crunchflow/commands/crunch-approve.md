@@ -21,7 +21,7 @@ Setup facts:
 
 ## Steps — follow exactly
 
-0. **Put the storyboard back in front of them.** `PY "${CLAUDE_PLUGIN_ROOT}/scripts/cf_center.py" --launch` — Phase 2 is the half worth watching (the build loop, the QA intercepts), and the human may have closed the tab at the gate. It reuses the server already running rather than starting a rival. Exits 0 whatever happens; never block on it.
+0. **Put the storyboard back in front of them.** `PY "${CLAUDE_PLUGIN_ROOT}/scripts/cf_center.py" --launch` — Phase 2 is the half worth watching (the build loop, the QA intercepts), and the human may have closed the tab at the gate. It reuses the server already running rather than starting a rival, and opens a tab only if none is still showing the storyboard. Exits 0 whatever happens; never block on it.
 
 1. **Flip the gate.** `CF approve`. It records `sha256(docs/02-spec.md)` plus the boot/test commands the spec names, and prints what is now authorised to execute — relay that verbatim. If it errors, report the message and stop: either the stage isn't `awaiting_approval`, or the spec names no runnable command (send the Judge back; don't hand-edit the spec).
 

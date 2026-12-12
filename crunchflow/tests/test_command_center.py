@@ -633,9 +633,38 @@ class LaunchTest(unittest.TestCase):
         self.assertEqual(cf_center.launch(self.cwd), 0)
         with open(pid, encoding="utf-8") as f:
             self.assertEqual(f.read().strip(), first, "a rival server was started")
-        # The tab, though, is opened again on purpose: the human ran another
-        # command, and may well have closed the first one.
+        # Nothing was watching (the opener is stubbed, so no tab ever loaded
+        # the page): the human closed it, so the next command opens it again.
         self.assertEqual(opened, [self.port, self.port])
+
+    def test_an_open_tab_is_reused_not_duplicated(self):
+        """/crunch opens the storyboard; /crunch-approve must not open a second
+        tab while the first is still showing the run."""
+        import socket
+        opened = self.stub_browser()
+        self.addCleanup(cf_center.stop, self.cwd)
+        cf_center.launch(self.cwd)
+        self.assertEqual(opened, [self.port])
+
+        tab = socket.create_connection(("127.0.0.1", self.port), timeout=5)
+        tab.sendall(b"GET /api/stream HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+        tab.recv(64)                                   # the stream is open
+        try:
+            self.assertEqual(cf_center.viewer_count(self.port), 1)
+            cf_center.launch(self.cwd)
+            self.assertEqual(opened, [self.port], "a second tab was opened")
+        finally:
+            tab.close()
+
+        self.assertEqual(cf_center.viewer_count(self.port), 0,
+                         "a closed tab still counts as watching")
+        cf_center.launch(self.cwd)
+        self.assertEqual(opened, [self.port, self.port],
+                         "the tab was closed, so the next command must open one")
+
+    def test_a_server_that_cannot_count_viewers_still_gets_a_tab(self):
+        """An older server (no /api/viewers) or no answer: open one, as before."""
+        self.assertIsNone(cf_center.viewer_count(free_port(), timeout=1))
 
     def test_open_browser_false_serves_without_opening_anything(self):
         self.set_port(self.port, open_browser=False)

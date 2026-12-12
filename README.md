@@ -176,7 +176,8 @@ delta poll, which shows the same events a second later and never gives up.
 
 A CrunchFlow command opens it for you: `/crunchflow:crunch`,
 `/crunchflow:crunch-approve` and `/crunchflow:govern` each run `--launch`,
-which starts the server if nothing is on the port and opens a real browser tab.
+which starts the server if nothing is on the port and opens a real browser tab
+— only if no tab is already showing the storyboard, so a run keeps one tab.
 Opt out with `{"command_center": {"open_browser": false}}`. To have a server
 come up at session start instead, opt in per project:
 
