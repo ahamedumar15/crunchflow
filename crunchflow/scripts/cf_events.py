@@ -238,7 +238,7 @@ def archived(state_path):
                 except ValueError:
                     continue      # a torn line loses one event, never the trail
                 if isinstance(entry, dict):
-                    entries.append(entry)
+                    entries.append(common.display_entry(entry))
     except OSError:
         entries = list(state.get("audit") or [])
     return state, entries

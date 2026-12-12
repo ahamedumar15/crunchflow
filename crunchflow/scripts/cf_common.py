@@ -5,15 +5,18 @@ Dependency-free and deliberately small.
 
 `gate.py` does NOT import this module. The gate is the one component that must
 run even if `scripts/` is missing, unreadable, or mid-edit, so it keeps its own
-copy of the one function it needs (`append_audit`). That duplication is a
-choice: an import error in the referee would fail the whole governance layer
-open, and eight lines are cheaper than that risk.
+copy of the one function it needs (`append_audit`, with the hash chain's
+lock and tail read). That duplication is a choice: an import error in the
+referee would fail the whole governance layer open, and forty lines are
+cheaper than that risk. test_audit_chain holds the two copies to one format.
 """
 import datetime
 import glob
+import hashlib
 import json
 import os
 import re
+import time
 
 AUDIT_BASENAME = "audit.jsonl"
 TRANSCRIPT_POINTER = "transcript.path"
@@ -40,25 +43,184 @@ def now():
     return datetime.datetime.now().strftime(TS_FORMAT)
 
 
-def append_audit(entry, cwd=None):
-    """Append one audit entry to the append-only trail.
+# --- the hash chain ---------------------------------------------------------
+#
+# Every entry carries `prev`: the sha256 of the exact bytes of the line before
+# it (the first links to GENESIS). Editing, inserting or deleting any entry
+# therefore breaks the link of the entry after it, and `verify_chain` names the
+# line. What a chain alone cannot show is entries cut off the END - there is
+# no later link to break - which is why `verify-trail` prints the head: a head
+# recorded somewhere else (a receipt, a PR) is what makes truncation visible.
+#
+# The link is over raw bytes (less any trailing CR), not over re-serialised
+# JSON, so verification never depends on two writers agreeing how to format
+# a dict.
+#
+# gate.py keeps its own copy of the appender (see its docstring). The format
+# both write is the contract; test_audit_chain checks they interleave.
 
-    O_APPEND + a single write is atomic enough for concurrent writers on both
-    POSIX and Windows for lines this size, so no lock is needed — which is the
-    point: the audit trail costs O(1) per event instead of rewriting state.json.
+CHAIN_FIELD = "prev"
+GENESIS = "0" * 64
+AUDIT_LOCK_BASENAME = "audit.lock"
+AUDIT_LOCK_TIMEOUT = 2.0   # an append holds the lock for milliseconds
+AUDIT_LOCK_STALE = 10.0    # older than this, the holder died mid-append
+
+
+def line_hash(raw):
+    """The link to one line. A trailing CR is not part of it, so a trail that
+    went through a CRLF conversion (git autocrlf, an older Windows writer)
+    still verifies; nothing an entry says can hide in a trailing CR."""
+    return hashlib.sha256(raw.rstrip(b"\r")).hexdigest()
+
+
+def _acquire_audit_lock(path):
+    """Best effort: True if held. Never raises, never waits past the timeout."""
+    deadline = time.time() + AUDIT_LOCK_TIMEOUT
+    while True:
+        try:
+            os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            return True
+        except (FileExistsError, PermissionError):
+            # Windows reports a lock that is mid-delete as PermissionError:
+            # that is contention, not failure - retry like any other.
+            try:
+                if time.time() - os.path.getmtime(path) > AUDIT_LOCK_STALE:
+                    os.unlink(path)
+                    continue
+            except OSError:
+                pass
+            if time.time() >= deadline:
+                return False
+            time.sleep(0.01)
+        except OSError:
+            return False
+
+
+def last_line(path):
+    """(bytes of the last non-blank line or None, whether the file ends in \\n).
+
+    Reads backwards from the end, so an append costs the same on a 50-line
+    trail as on a 50,000-line one.
+    """
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            pos = f.tell()
+            if pos == 0:
+                return None, True
+            f.seek(pos - 1)
+            ends_newline = f.read(1) == b"\n"
+            buf = b""
+            while pos > 0:
+                step = min(8192, pos)
+                pos -= step
+                f.seek(pos)
+                buf = f.read(step) + buf
+                lines = buf.split(b"\n")
+                for i in range(len(lines) - 1, -1, -1):
+                    if lines[i].strip():
+                        if i > 0 or pos == 0:   # lines[0] may be partial
+                            return lines[i], ends_newline
+                        break
+            return None, ends_newline
+    except OSError:
+        return None, True
+
+
+def append_audit(entry, cwd=None):
+    """Append one entry to the append-only trail, chained to the one before it.
+
+    The read-last-line-then-append is serialised by .crunchflow/audit.lock,
+    held for one append. If the lock cannot be had in AUDIT_LOCK_TIMEOUT the
+    entry is written anyway: losing an event is worse than risking a fork,
+    and a fork is not silent - `verify-trail` reports it as a broken link.
+    `entry` itself is not modified; the caller's copy stays unchained.
     """
     path = audit_path(cwd)
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        line = (json.dumps(entry, ensure_ascii=False) + "\n").encode("utf-8")
-        fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY)
+        lock = os.path.join(os.path.dirname(path), AUDIT_LOCK_BASENAME)
+        held = _acquire_audit_lock(lock)
         try:
-            os.write(fd, line)
+            prev, ends_newline = last_line(path)
+            chained = dict(entry)
+            chained[CHAIN_FIELD] = line_hash(prev) if prev is not None else GENESIS
+            line = json.dumps(chained, ensure_ascii=False).encode("utf-8")
+            # A torn last line (no newline) stays its own line, not ours.
+            data = (b"" if ends_newline else b"\n") + line + b"\n"
+            # O_BINARY: on Windows os.open is text mode by default and would
+            # turn every \n into \r\n behind our back.
+            fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY
+                         | getattr(os, "O_BINARY", 0))
+            try:
+                os.write(fd, data)
+            finally:
+                os.close(fd)
         finally:
-            os.close(fd)
+            if held:
+                try:
+                    os.unlink(lock)
+                except OSError:
+                    pass
         return True
     except OSError:
         return False  # never let an audit failure break the caller
+
+
+def verify_chain(path):
+    """Walk the trail and check every link. Reads only; never repairs.
+
+    Returns {"path", "exists", "entries", "legacy", "chained", "head",
+    "breaks": [(line_number, reason)]}. Entries before the first `prev` are
+    `legacy` - written before chaining existed - and are counted, not judged:
+    the first chained entry still commits to the last of them.
+    """
+    result = {"path": path, "exists": False, "entries": 0, "legacy": 0,
+              "chained": 0, "head": None, "breaks": []}
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError:
+        return result
+    result["exists"] = True
+    prev_raw, prev_no, started = None, None, False
+    for no, raw in enumerate(data.split(b"\n"), 1):
+        if not raw.strip():
+            continue
+        result["entries"] += 1
+        try:
+            entry = json.loads(raw.decode("utf-8"))
+        except ValueError:
+            entry = None
+        if not isinstance(entry, dict):
+            result["breaks"].append((no, "not a complete JSON entry (torn or edited)"))
+        else:
+            link = entry.get(CHAIN_FIELD)
+            if link is None:
+                if started:
+                    result["breaks"].append(
+                        (no, "unchained entry after the chain began (inserted?)"))
+                else:
+                    result["legacy"] += 1
+            else:
+                started = True
+                result["chained"] += 1
+                expected = line_hash(prev_raw) if prev_raw is not None else GENESIS
+                if link != expected:
+                    where = ("line %d" % prev_no) if prev_no else "the start of the trail"
+                    result["breaks"].append(
+                        (no, "link does not match %s - an entry before it was "
+                             "edited, inserted or removed" % where))
+        prev_raw, prev_no = raw, no
+    if prev_raw is not None:
+        result["head"] = line_hash(prev_raw)
+    return result
+
+
+def display_entry(entry):
+    """The chain link is evidence for verify_chain, not content for a reader."""
+    entry.pop(CHAIN_FIELD, None)
+    return entry
 
 
 def read_audit(cwd=None, state=None):
@@ -76,7 +238,7 @@ def read_audit(cwd=None, state=None):
                 except ValueError:
                     continue  # a torn line loses one event, never the trail
                 if isinstance(entry, dict):
-                    entries.append(entry)
+                    entries.append(display_entry(entry))
     except OSError:
         pass
     if not entries and isinstance(state, dict):

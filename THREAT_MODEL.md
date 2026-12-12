@@ -70,6 +70,9 @@ model only gets to hear the answer.
 | Case variants are the same file on Windows | `os.path.normcase` folding | `test_case_varied_src_path_cannot_bypass_gate` |
 | Parallel writers cannot lose each other's state | `state.lock`, single writer | `test_concurrent_writers_lose_nothing` |
 | The audit trail cannot be truncated | append-only JSONL, archived on reset | `test_audit_trail_is_append_only` |
+| An edited, inserted, deleted or reordered audit entry is detectable | `prev` hash chain, `cf_state.py verify-trail` | `test_an_edited_entry_is_named_by_the_line_after_it` |
+| Concurrent writers (parallel hooks, cf_state) do not fork the chain | `audit.lock` around each append | `test_racing_gate_processes_do_not_fork_the_chain` |
+| *Not yet:* entries cut off the **end** of the trail | a chain has no later link to break; needs the head recorded elsewhere (planned run receipt) | `test_truncating_the_end_is_the_stated_limit` |
 | The governed layout cannot be edited by an agent | rule 0 covers all of `.crunchflow/` | `test_crunchflow_dir_always_denied` |
 | The layout cannot change mid-run | `config` refuses while `pipeline_active` | `test_the_layout_cannot_change_mid_run` |
 | A governed session writes only its declared scope | rule 1a | `test_out_of_scope_code_is_denied` |

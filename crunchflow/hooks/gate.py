@@ -32,10 +32,13 @@ that the obvious bypass — `echo "fixed" > src/app.py` from an agent that is
 not allowed to write src/app.py — is now denied by the same referee, so QA no
 longer has a back door to the code it is grading.
 
-Audit entries append to .crunchflow/audit.jsonl (append-only, never truncated,
-no lock needed: O_APPEND + one write). The gate keeps its own copy of that
-8-line appender rather than importing scripts/cf_common.py on purpose — an
-import error in the referee would fail the whole governance layer open.
+Audit entries append to .crunchflow/audit.jsonl (append-only, never truncated),
+each carrying `prev` = sha256 of the line before it, so an edited, inserted or
+deleted entry breaks the chain (`cf_state.py verify-trail`). The append holds
+.crunchflow/audit.lock for milliseconds and goes ahead without it rather than
+wait or drop an event. The gate keeps its own copy of that appender rather
+than importing scripts/cf_common.py on purpose — an import error in the
+referee would fail the whole governance layer open.
 
 Exit contract: JSON permissionDecision on stdout, exit 0.
 """
@@ -46,6 +49,7 @@ import os
 import re
 import shlex
 import sys
+import time
 
 ALLOW, DENY = "allow", "deny"
 
@@ -71,18 +75,89 @@ def now():
     return datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
 
 
+GENESIS = "0" * 64   # chain format: see scripts/cf_common.py, "the hash chain"
+
+
+def _audit_lock(path):
+    """Best effort, bounded wait; mirrors cf_common._acquire_audit_lock."""
+    deadline = time.time() + 2.0
+    while True:
+        try:
+            os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            return True
+        except (FileExistsError, PermissionError):
+            # Windows reports a lock that is mid-delete as PermissionError:
+            # that is contention, not failure - retry like any other.
+            try:
+                if time.time() - os.path.getmtime(path) > 10.0:
+                    os.unlink(path)
+                    continue
+            except OSError:
+                pass
+            if time.time() >= deadline:
+                return False
+            time.sleep(0.01)
+        except OSError:
+            return False
+
+
+def _last_line(path):
+    """(last non-blank line's bytes or None, ends with \\n); mirrors cf_common."""
+    try:
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            pos = f.tell()
+            if pos == 0:
+                return None, True
+            f.seek(pos - 1)
+            ends_newline = f.read(1) == b"\n"
+            buf = b""
+            while pos > 0:
+                step = min(8192, pos)
+                pos -= step
+                f.seek(pos)
+                buf = f.read(step) + buf
+                lines = buf.split(b"\n")
+                for i in range(len(lines) - 1, -1, -1):
+                    if lines[i].strip():
+                        if i > 0 or pos == 0:
+                            return lines[i], ends_newline
+                        break
+            return None, ends_newline
+    except OSError:
+        return None, True
+
+
 def append_audit(cwd, event, detail, actor="hook"):
-    """One line, appended. Deliberately duplicated from scripts/cf_common.py."""
+    """One chained line, appended. Deliberately duplicated from cf_common.py.
+
+    Same contract: serialised by .crunchflow/audit.lock, written anyway if
+    the lock is unavailable, and never allowed to change a gate decision.
+    """
     path = os.path.join(cwd, ".crunchflow", "audit.jsonl")
     entry = {"ts": now(), "actor": actor, "event": event, "detail": detail}
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        line = (json.dumps(entry, ensure_ascii=False) + "\n").encode("utf-8")
-        fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY)
+        lock = os.path.join(os.path.dirname(path), "audit.lock")
+        held = _audit_lock(lock)
         try:
-            os.write(fd, line)
+            prev, ends_newline = _last_line(path)
+            entry["prev"] = (hashlib.sha256(prev.rstrip(b"\r")).hexdigest()
+                             if prev is not None else GENESIS)
+            line = json.dumps(entry, ensure_ascii=False).encode("utf-8")
+            data = (b"" if ends_newline else b"\n") + line + b"\n"
+            fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY
+                         | getattr(os, "O_BINARY", 0))
+            try:
+                os.write(fd, data)
+            finally:
+                os.close(fd)
         finally:
-            os.close(fd)
+            if held:
+                try:
+                    os.unlink(lock)
+                except OSError:
+                    pass
     except OSError:
         pass  # never let an audit failure change a gate decision
 

@@ -20,7 +20,8 @@ Three things make this a state machine rather than a notepad:
 
 All mutating commands run under .crunchflow/state.lock, so parallel agents —
 e.g. the three architects — cannot lose each other's updates. The audit trail
-itself is append-only (.crunchflow/audit.jsonl) and is never truncated.
+itself is append-only (.crunchflow/audit.jsonl), never truncated, and
+hash-chained: `verify-trail` names any entry that was edited, inserted or removed.
 
 Usage:
   python cf_state.py init --idea "expense tracker" [--quick]
@@ -35,6 +36,7 @@ Usage:
   python cf_state.py spec-score <n>
   python cf_state.py approve                      # HUMAN gate - hash-binds the spec
   python cf_state.py verify-spec                  # does the spec still match approval?
+  python cf_state.py verify-trail [--file P]      # is the audit hash chain unbroken?
   python cf_state.py commands [--key boot|test]    # what approval authorised QA to run
   python cf_state.py start-task --id T1 --title "..." --files "src/a.py,tests/test_a.py"
   python cf_state.py complete-task
@@ -841,6 +843,34 @@ def cmd_verify_spec(_args):
     print("%s matches approval (sha256 %s...)." % (spec, current[:12]))
 
 
+def cmd_verify_trail(args):
+    """Check every link of the audit trail's hash chain. Reads only.
+
+    Exit 0: every chained entry links to the one before it. Exit 1: a break,
+    or no trail at all - nothing to verify is not the same as verified.
+    Entries written before chaining existed are counted and named as not
+    covered, rather than passed or failed.
+    """
+    path = args.file or common.audit_path()
+    r = common.verify_chain(path)
+    if not r["exists"] or r["entries"] == 0:
+        sys.exit("cf_state: no audit trail at %s - nothing to verify." % path)
+    if r["breaks"]:
+        lines = ["cf_state: audit trail BROKEN - %d problem(s) in %s:"
+                 % (len(r["breaks"]), path)]
+        lines += ["  line %d: %s" % (no, why) for no, why in r["breaks"]]
+        sys.exit("\n".join(lines))
+    print("audit trail intact: %d chained entr%s in %s"
+          % (r["chained"], "y" if r["chained"] == 1 else "ies", path))
+    if r["legacy"]:
+        print("  %d earlier entr%s predate chaining and are NOT covered - only the "
+              "last of them is committed to by the chain."
+              % (r["legacy"], "y" if r["legacy"] == 1 else "ies"))
+    print("  head %s" % r["head"])
+    print("  A chain shows edits, insertions and deletions, but not entries cut "
+          "off the end: compare this head with one recorded elsewhere for that.")
+
+
 def cmd_commands(args):
     """The commands a human authorised at the approval gate.
 
@@ -1312,6 +1342,12 @@ def main():
     s = sub.add_parser("verify-spec")
     s.set_defaults(fn=cmd_verify_spec)
 
+    s = sub.add_parser("verify-trail",
+                       help="check the audit trail's hash chain (read-only)")
+    s.add_argument("--file", help="a trail other than .crunchflow/audit.jsonl, "
+                                  "e.g. an archived state-<stamp>-audit.jsonl")
+    s.set_defaults(fn=cmd_verify_trail)
+
     s = sub.add_parser("commands")
     s.add_argument("--key", choices=["boot", "test"])
     s.set_defaults(fn=cmd_commands)
@@ -1366,7 +1402,7 @@ def main():
 
     args = p.parse_args()
 
-    read_only = ("show", "timings", "verify-spec", "commands", "budgets")
+    read_only = ("show", "timings", "verify-spec", "verify-trail", "commands", "budgets")
     if args.cmd in read_only:  # read-only: no lock needed
         args.fn(args)
         return
