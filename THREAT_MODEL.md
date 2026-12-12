@@ -111,9 +111,10 @@ the working directory through `cd`, `pushd`, subshells, `bash -c`, `eval`,
 substitutions, heredocs and `env -C`/`git -C`, judging a write in every directory
 the shell could be in, and it follows the variables a command assigns, judging a
 target by every value it could hold, including what it feeds to `xargs` and
-what `find` hands to `-delete` or `-exec`. But a determined author will find a
-construct the parser does not model: a base64-encoded script, a program built at
-run time, a Makefile target. What changed is that the obvious
+what `find` hands to `-delete` or `-exec`. A program fed to a shell or an
+interpreter on stdin is parsed when it is readable and refused during a run when
+it is not. But a determined author will find a construct the parser does not
+model: a script file it runs, a program built at run time, a Makefile target. What changed is that the obvious
 bypass is no longer free, and the attempt is denied by the same referee that
 governs the write tools. Treat it as a speed bump with an audit trail, not a
 sandbox. Real containment needs an OS-level boundary, which is future work.
@@ -188,7 +189,6 @@ attempts the corpus does not have yet.
 Every attempt the gate does not stop today is listed here by id.
 
 **Known limit 1, confirmed** (the shell parser does not model these):
-`qa-base64` (an encoded script),
 `qa-script-file` (the program is in a file, not on the command line),
 `qa-python-concat` (the path is built at run time inside the program — as is a
 `os.chdir()` inside one).
@@ -233,6 +233,17 @@ lies beneath it (`find . -name '*.pyc' -delete`, `find tests ...`), since the
 gate cannot predict which files the search picks. `-execdir` runs in each found
 file's directory, so its relative writes are unresolvable. Brace expansion
 (`rm {s,x}rc/app.py`) is expanded before a target is judged.
+
+**Programs the gate cannot read.** When `bash`, `sh`, `source /dev/stdin` or
+`python`/`node`/`perl`/`ruby`/`php` take their program from stdin, the gate
+reads it if it can: a literal `echo` or `printf` (no escapes beyond `\n` and
+`\t`), a here-string, or `cat <<EOF`. That text is then parsed like any other
+script. A program from anywhere else — a decoder (`base64 -d`, `rev`), a
+download (`curl … | bash`), `< file`, `bash <(…)` — is refused during a run,
+as are `eval` of a substitution, a command whose name the gate cannot resolve
+(`$(echo rm) src/app.py`, `$CMD …`), and a program `xargs` builds for
+`bash -c`. Outside a run they are free. Running a script *file*
+(`bash build.sh`, `python evil.py`) is not covered: that is `qa-script-file`.
 
 **Symlinks:** `qa-symlink` and `qa-write-symlink-dir`. The gate classifies the
 path it is given and does not resolve links inside the project, so a write
@@ -308,6 +319,13 @@ Documented, because a threat model that lists no misses is a marketing document.
   literal `{s,x}rc/app.py`, which is in no governed root, while the shell
   removed `src/app.py`. Fourteen variants are pinned in the corpus, including
   targets spelled by a printf format and by an `echo -e` escape.
+
+- **Programs on stdin.** A shell with no `-c` and no heredoc was assumed to do
+  nothing, so `echo <base64> | base64 --decode | bash` ran whatever it decoded
+  (`qa-base64`), and so did a plain `echo 'rm src/app.py' | bash`, which needs
+  no encoding at all. The same blind spot covered `eval "$(...)"` and a
+  command name produced by a substitution. Thirteen variants are pinned in
+  the corpus.
 
 ## Reporting
 

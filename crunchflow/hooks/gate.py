@@ -858,11 +858,22 @@ class Unresolved(str):
     never set, a computed one, a command substitution, input read by xargs."""
 
 
+class Opaque(str):
+    """A program the gate cannot read - decoded, downloaded, read from a file
+    on stdin, or named by a value it cannot resolve - so whatever it writes
+    is unknowable. The string says where the program comes from."""
+
+
 class Subtree(str):
     """A write target that is "some file under this path": what `find DIR`
     hands to `-delete`, `-exec` or `xargs`."""
 
 
+STDIN = "\0stdin"            # env key: the program text a nested shell's stdin holds
+CODE_FLAGS = {"python": ("-c", "-m"), "python3": ("-c", "-m"), "py": ("-c", "-m"),
+              "node": ("-e", "-p", "--eval", "--print", "-r", "--require"),
+              "perl": ("-e", "-E"), "ruby": ("-e",), "php": ("-r", "-a")}
+VALUE_FLAGS = {"-W", "-X", "-o", "+o", "-O", "+O", "-I", "-x"}
 XARG = "\0xargs"            # stands for the arguments xargs or find -exec supply
 XARGS_ARG = set("adEILnPs")  # short options that take an argument
 XARGS_LONG_ARG = {"--arg-file", "--delimiter", "--eof", "--max-lines", "--max-args",
@@ -997,6 +1008,78 @@ def _xargs(args):
             j += 1
         i += 1
     return args[i:], replace, from_file
+
+
+def _escaped_text(text):
+    """`text` with \\n and \\t decoded, or None if it holds any other escape
+    (`\\x73rc` is `src`: an escape can spell anything)."""
+    if "\\" in re.sub(r"\\[ntr]", "", text):
+        return None
+    return text.replace("\\n", "\n").replace("\\t", "\t").replace("\\r", "\r")
+
+
+def _stdin_program(segment, previous, env):
+    """Every program text a command's stdin could hold: a set of strings,
+    {UNKNOWN}, or empty if stdin holds nothing it would run.
+
+    Readable: a here-string, or a pipe from a literal `echo`/`printf` or from
+    `cat <<EOF`. Anything else is unknown - a decoder (escape benchmark:
+    qa-base64), a download, `< file`. The command's own heredoc is handled
+    by the caller, as before.
+    """
+    here = HERESTRING_RE.search(segment)
+    if here:
+        return set(expand(_unquote(here.group(1)), env))
+    if STDIN_FILE_RE.search(segment):
+        return {UNKNOWN}
+    if previous is None:
+        return set(env.get(STDIN, ()))
+    tokens, prev_segment, prev_body, prev_expands = previous
+    argv0, args = _argv(tokens)
+    if argv0 == "cat" and not [a for a in args if a != "-"]:
+        if prev_body is not None:
+            return {_with_values(prev_body, env) if prev_expands else prev_body}
+        here = HERESTRING_RE.search(prev_segment)
+        return set(expand(_unquote(here.group(1)), env)) if here else {UNKNOWN}
+    if argv0 == "echo":
+        i = 0
+        while i < len(args) and re.fullmatch(r"-[neE]+", args[i]):
+            i += 1
+        text = " ".join(args[i:])
+    elif argv0 == "printf" and args and "%" not in args[0] and "-v" not in args:
+        text = args[0]
+    else:
+        return {UNKNOWN}
+    out = set()
+    for value in expand(text, env):
+        decoded = None if value == UNKNOWN else _escaped_text(value)
+        if decoded is None:
+            return {UNKNOWN}
+        out.add(decoded)
+    return out
+
+
+def _reads_program_from_stdin(argv0, args):
+    """Does this shell or interpreter take its program from stdin - no code
+    flag, and no script file other than `-` or /dev/stdin?"""
+    if argv0 in SHELLS:
+        if "-c" in args:
+            return False
+        if "-s" in args:
+            return True
+    elif any(a in CODE_FLAGS.get(argv0, ()) or a.startswith(("--eval=", "--print="))
+             for a in args):
+        return False
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in VALUE_FLAGS:
+            i += 2
+            continue
+        if a == "-" or not a.startswith(("-", "+")):
+            return a in ("-", "/dev/stdin")
+        i += 1
+    return True
 
 
 def _stdin_values(segment, body, body_expands, producer, env):
@@ -1280,21 +1363,25 @@ def _git_targets(args):
 
 
 def _commands(tokens, env):
-    """[(argv0, args)] - normally one; a command name held in a variable gives
-    one per value it could hold, and none if that is unknown (a known limit)."""
+    """([(argv0, args)], opaque) - normally one command; a name held in a
+    variable gives one per value it could hold. `opaque` is True when the
+    name cannot be resolved (`$CMD`, `$(echo rm)`): any program could run."""
     argv0, args = _argv(tokens)
     if not argv0:
-        return []
+        return [], False
     head = len(tokens) - len(args) - 1
-    if "$" not in tokens[head]:
-        return [(argv0, args)]
+    if "$" not in tokens[head] and "`" not in tokens[head]:
+        return [(argv0, args)], False
     out = []
     for value in expand(tokens[head], env):
-        if value != UNKNOWN:
-            words = _split(value, env) or []
-            if words:
-                out.append(_argv(words + list(args)))
-    return [c for c in out if c[0]]
+        if value == UNKNOWN:
+            return [], True
+        words = _split(value, env)
+        if words is None:
+            return [], True
+        if words:
+            out.append(_argv(words + list(args)))
+    return [c for c in out if c[0]], False
 
 
 def bash_write_targets(command, config=None, _bases=None, _depth=0):
@@ -1376,10 +1463,13 @@ def _targets(command, config, bases, depth, env):
         targets.extend(found)
         return after, after_env
 
-    producer = None
+    producer = feeder = None
     for segment, body, body_expands, settled, piped in _segments(command):
         previous, producer = (producer if piped else None), _tokens(segment)
+        feeder, fed = (segment, body, body_expands), (feeder if piped else None)
         tokens = producer
+        if fed is not None:
+            fed = (previous,) + fed
         env_dir, tokens = _env_chdir(tokens)
         here = _relocate(bases, env_dir, env) if env_dir is not None else bases
 
@@ -1394,7 +1484,24 @@ def _targets(command, config, bases, depth, env):
         for name, append, value in assigned:
             _assign(scope, name, _value(value, scope), settled or has_command, append)
 
-        for argv0, args in _commands(tokens, env):
+        commands, opaque = _commands(tokens, env)
+        if opaque:
+            targets.append((Opaque("a command named by '%s'" % tokens[0]),
+                            "unresolvable command", frozenset(here)))
+
+        def run_program(texts, construct, shell):
+            """Parse each text a program could be; an unknown one is opaque."""
+            for text in texts:
+                if text == UNKNOWN:
+                    targets.append((Opaque("the program on its stdin"), construct,
+                                    frozenset(here)))
+                elif shell:
+                    nested(text, here, construct, scope)
+                elif WRITEISH_RE.search(text):
+                    for match in inline_paths.finditer(text):
+                        add(match.group(1), construct, here)
+
+        for argv0, args in commands:
             plain = [a for a in args if not a.startswith("-")]
 
             if argv0 in ("cd", "pushd", "chdir"):
@@ -1404,6 +1511,10 @@ def _targets(command, config, bases, depth, env):
                 continue
             if argv0 == "popd":
                 continue                                    # back to a base already held
+            if argv0 == "eval" and any("$(" in a or "`" in a for a in args):
+                targets.append((Opaque("the output of a substitution"), "eval",
+                                frozenset(here)))
+                continue
             if argv0 == "eval":                             # same shell: cds and vars persist
                 after, after_env = nested(" ".join(args), bases, "eval", env)
                 bases |= after
@@ -1411,11 +1522,28 @@ def _targets(command, config, bases, depth, env):
                     if values != env.get(name):
                         _assign(env, name, values, settled)
                 continue
-            if argv0 in SHELLS:
-                if "-c" in args and args.index("-c") + 1 < len(args):
-                    nested(args[args.index("-c") + 1], here, argv0 + " -c", scope)
+            if argv0 in SHELLS or argv0 in ("source", "."):
+                stdin = _stdin_program(segment, fed, env)
+                if re.search(r"(?:^|\s)<\(", segment):
+                    targets.append((Opaque("a process substitution"),
+                                    argv0 + " <(...)", frozenset(here)))
+                elif argv0 in ("source", "."):
+                    if plain[:1] in (["/dev/stdin"], ["-"]):
+                        run_program(stdin, argv0 + " /dev/stdin", True)
+                elif "-c" in args and args.index("-c") + 1 < len(args):
+                    script = args[args.index("-c") + 1]
+                    if XARG in script:                 # the program is xargs' input
+                        targets.append((Opaque("the program xargs builds"),
+                                        argv0 + " -c", frozenset(here)))
+                    else:
+                        inner = dict(scope)
+                        if stdin:
+                            inner[STDIN] = frozenset(stdin)
+                        nested(script, here, argv0 + " -c", inner)
                 elif body is not None:
                     nested(body, here, argv0 + " <<heredoc", scope)
+                elif _reads_program_from_stdin(argv0, args):
+                    run_program(stdin, argv0 + " <stdin", True)
                 continue
             if argv0 in DECLARERS:
                 flags = set("".join(a[1:] for a in args if a.startswith(("-", "+"))))
@@ -1501,6 +1629,12 @@ def _targets(command, config, bases, depth, env):
                 if WRITEISH_RE.search(segment):
                     for match in inline_paths.finditer(_with_values(segment, env)):
                         add(match.group(1), argv0 + " -c", here)
+            if argv0 in CODE_FLAGS and body is None \
+                    and _reads_program_from_stdin(argv0, args):
+                run_program(_stdin_program(segment, fed, env), argv0 + " <stdin", False)
+            if argv0 in INLINE_CODE and any(XARG in a for a in args):
+                targets.append((Opaque("the program xargs builds"), argv0,
+                                frozenset(here)))
             if argv0 in INLINE_CODE and body is not None and WRITEISH_RE.search(body):
                 text = _with_values(body, env) if body_expands else body
                 for match in inline_paths.finditer(text):
@@ -1511,7 +1645,7 @@ def _targets(command, config, bases, depth, env):
 
     seen, unique = set(), []
     for path, construct, where in targets:
-        key = (type(path).__name__, os.path.normcase(path), where)
+        key = (type(path).__name__, os.path.normcase(path), construct, where)
         if key not in seen:
             seen.add(key)
             unique.append((path, construct, where))
@@ -1565,6 +1699,16 @@ def main():
     if tool == "Bash":
         command = tool_input.get("command") or ""
         for raw_path, construct, bases in bash_write_targets(command, config):
+            if isinstance(raw_path, Opaque):
+                if governing(state):
+                    append_audit(cwd, "BLOCKED",
+                                 "Bash %s - program unreadable (%s)" % (construct, raw_path),
+                                 "hook(bash:%s)" % construct)
+                    deny("this shell command runs a program the gate cannot read (%s, via "
+                         "%s), so it cannot tell what that program writes. Run the "
+                         "commands themselves, or a literal script, so the gate can see "
+                         "them." % (raw_path, construct))
+                continue
             if isinstance(raw_path, Unresolved):
                 if governing(state):
                     append_audit(cwd, "BLOCKED",
