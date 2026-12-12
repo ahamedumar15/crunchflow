@@ -2,9 +2,15 @@
 __pycache__/
 *.pyc
 
+# Projects built WITH the plugin, kept apart from the plugin's own code.
+# Run CrunchFlow from projects/<name>/ (open Claude Code there), never from the
+# repo root, so a run's .crunchflow/, docs/, src/ and tests/ stay in one place.
+/projects/
+
 # CrunchFlow runtime state + generated artifacts.
 # These are produced when the pipeline RUNS in a project; none of them are
-# part of the plugin itself. The patterns are ANCHORED to the places a demo
+# part of the plugin itself. A safety net for a run started at the repo root
+# by mistake (it belongs under projects/). The patterns are ANCHORED to the places a demo
 # run inside this repo would land, so the committed worked example under
 # examples/ stays tracked (an unanchored `.crunchflow/` would swallow it).
 /.crunchflow/
@@ -16,6 +22,7 @@ __pycache__/
 /crunchflow/docs/
 /crunchflow/src/
 /crunchflow/tests/qa/
+/tests/
 # stray developer/QA tests emitted by a demo run (the real suite is
 # tests/helpers.py + tests/test_cf_state.py + test_gate.py + test_mutate.py)
 /crunchflow/tests/test_api.py
