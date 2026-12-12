@@ -179,6 +179,29 @@ def build(state, cwd=None, issued_at=None):
 
 # --- checking ---------------------------------------------------------------
 
+def spec_matches(rel, approved, cwd=None):
+    """True, "line-endings", False - or None if the spec is missing.
+
+    Approval hashes the working-tree bytes, and a spec approved on Windows
+    with autocrlf is CRLF there and LF in the repository and on a Linux CI
+    runner. The same text in either line ending is the same spec; anything
+    else is not. (The gate itself stays byte-exact: it only ever compares a
+    working tree against the hash taken from that same working tree.)
+    """
+    try:
+        with open(os.path.join(cwd or os.getcwd(), *rel.split("/")), "rb") as f:
+            raw = f.read()
+    except OSError:
+        return None
+    if hashlib.sha256(raw).hexdigest() == approved:
+        return True
+    lf = raw.replace(b"\r\n", b"\n")
+    for variant in (lf, lf.replace(b"\n", b"\r\n")):
+        if hashlib.sha256(variant).hexdigest() == approved:
+            return "line-endings"
+    return False
+
+
 def verify(receipt_file, trail_file, cwd=None):
     """Check a receipt against its trail and the spec on disk. Reads only.
 
@@ -238,12 +261,15 @@ def verify(receipt_file, trail_file, cwd=None):
     # 4. The approved spec is still the approved bytes.
     spec = receipt.get("spec")
     if spec and spec.get("approved"):
-        current = common.spec_sha256(cwd, rel=spec.get("path") or "docs/02-spec.md")
-        if current is None:
+        match = spec_matches(spec.get("path") or "docs/02-spec.md", spec.get("sha256"), cwd)
+        if match is None:
             problems.append("%s is missing - it was approved at sha256 %s"
                             % (spec.get("path"), spec.get("sha256")))
-        elif current != spec.get("sha256"):
+        elif not match:
             problems.append("%s no longer matches the approved sha256" % spec.get("path"))
+        elif match == "line-endings":
+            notes.append("%s matches the approved spec once line endings are "
+                         "normalised (a CRLF/LF checkout difference)" % spec.get("path"))
     elif spec is not None:
         notes.append("this run never had an approved spec")
 

@@ -1,0 +1,44 @@
+name: CrunchFlow receipt check
+description: >
+  Hold a pull request to the CrunchFlow run that produced it - the receipt
+  must check out against the committed audit trail and the approved spec, and
+  every changed file under a governed root must be inside the scopes the run
+  was held to.
+branding:
+  icon: shield
+  color: purple
+
+inputs:
+  base:
+    description: >
+      Base ref or sha to diff against (changes are base...head). Defaults to
+      the pull request's base commit.
+    required: false
+    default: ${{ github.event.pull_request.base.sha }}
+  head:
+    description: Head ref or sha. Defaults to the checked-out commit.
+    required: false
+    default: HEAD
+  project-dir:
+    description: Where .crunchflow/ lives, if not the repository root.
+    required: false
+    default: "."
+
+runs:
+  using: composite
+  steps:
+    - name: Check the run receipt
+      shell: bash
+      env:
+        CF_BASE: ${{ inputs.base }}
+        CF_HEAD: ${{ inputs.head }}
+        CF_PROJECT: ${{ inputs.project-dir }}
+        CF_SCRIPT: ${{ github.action_path }}/crunchflow/scripts/cf_ci.py
+      run: |
+        if [ -z "$CF_BASE" ]; then
+          echo "::error::crunchflow receipt check needs a base: run it on pull_request, or pass 'base'."
+          exit 2
+        fi
+        PY=python3
+        command -v "$PY" >/dev/null 2>&1 || PY=python
+        "$PY" "$CF_SCRIPT" check --base "$CF_BASE" --head "$CF_HEAD" --project-dir "$CF_PROJECT"

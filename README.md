@@ -236,6 +236,51 @@ Prompts are suggestions; **hooks are physics**. `hooks/gate.py` runs before ever
 
 **The honest boundary** — set out in full, with the failures we have already had, in **[THREAT_MODEL.md](THREAT_MODEL.md)**. Two limits are worth stating here. (1) **Bash governance is defence in depth, not containment.** A shell is an open-ended language: the gate parses the constructs that actually write files, and it denies the obvious bypass — `echo "fixed" > src/app.py` from an actor that may not write `src/app.py` — but it does not track `cd`, so `cd elsewhere && …` moves the goalposts, and a determined author will always find a construct the parser doesn't model. What changed is that the bypass is no longer *free*. (2) **`/crunchflow:crunch-approve` is the workflow gate.** `cf_state.py approve` flips the approval flag, hash-binds the spec and records the commands it authorises; any actor that can run the script could flip it, so the human step is a flow the pipeline is built around, not a cryptographic lock. And a human who approves a spec without reading its `How to run` section has authorised whatever it says — `approve` prints both commands back to you for exactly that reason. The genuine *physics* is the code-lock-until-approved, the spec-hash binding, and the per-task scope guard on the write paths — that is what no prompt can talk past.
 
+## Check it in CI
+
+The gate governs writes while Claude is working. The receipt is checked again
+on the pull request, on a CI runner the session cannot reach, against a diff
+that runner computed itself:
+
+```yaml
+# .github/workflows/crunchflow.yml
+name: CrunchFlow
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  receipt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0          # the check diffs against the merge base
+      - uses: ahamedumar15/crunchflow@main   # pin a commit sha in practice
+        # with:
+        #   project-dir: services/api       # if .crunchflow/ is not at the root
+```
+
+It fails the pull request when:
+
+- **the receipt does not check out** against the committed trail and the approved spec, which is everything `verify-receipt` checks,
+- **a changed file under a governed root lies outside every scope the run was held to.** The scopes are each task's allowed files plus the QA root, or the session's scope. Paths are classified exactly as the gate classifies them, nested Java layouts included. The file gets an inline annotation on the PR,
+- **governed files changed but the receipt did not.** An old receipt whose scopes happen to cover the files is not the run that wrote them,
+- **the run did not finish** (it failed, or the session is still open), or **QA's own report says FAIL**.
+
+Paths outside every governed root (docs, README, CI config) are listed and never
+judged, because the gate does not govern them either. A spec that differs from the
+approved one only in CRLF/LF line endings still matches, since Windows `autocrlf`
+would otherwise fail every run approved there.
+
+**The evidence is committed by default.** `cf_state.py` writes
+`.crunchflow/.gitignore` once, which keeps `receipt.json`, `audit.jsonl` and
+`config.json` and ignores the local working state (state, locks, context index,
+archive). It never overwrites a `.gitignore` you have edited. Note that this means
+the trail, including the requirement summary and the reasons given for scope
+grants, is part of the repository.
+
+To run the same check locally: `python <plugin>/scripts/cf_ci.py check --base origin/main`.
+
 ## Governed *and* cheap to run
 
 Governance costs context: seven agents, each reading the documents the last one
@@ -313,7 +358,7 @@ CI runs the whole suite on **Ubuntu, Windows and macOS × Python 3.9–3.13** �
 
 ## What's in the box
 
-7 agent definitions (9 pipeline roles — the architect runs ×3), 5 commands, 2 skills, 2 `PreToolUse` hook matchers plus a `Stop` hook, and 12 plain-Python scripts:
+7 agent definitions (9 pipeline roles — the architect runs ×3), 5 commands, 2 skills, 2 `PreToolUse` hook matchers plus a `Stop` hook, and 13 plain-Python scripts:
 
 | Script | What it does |
 |---|---|
@@ -330,6 +375,7 @@ CI runs the whole suite on **Ubuntu, Windows and macOS × Python 3.9–3.13** �
 | `cf_center.py` | renders and serves the live storyboard |
 | `dashboard.py` | renders the finished run report |
 | `cf_receipt.py` | builds and checks the run receipt that binds spec, scopes and trail |
+| `cf_ci.py` | holds a pull request's diff to the receipt's scopes (`action.yml` runs it) |
 
 The two skills carry the *reasoning* behind the rules; the rules themselves live
 in the prompts and the linter, in exactly one place each, with tests that fail if

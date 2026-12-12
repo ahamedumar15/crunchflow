@@ -1349,6 +1349,39 @@ def cmd_reset(args):
           % dest)
 
 
+GITIGNORE = """\
+# Written by CrunchFlow. Edit freely - it is never overwritten once it exists.
+#
+# Committed by default: the run's evidence and the layout it was held to.
+# CI checks a pull request against these (scripts/cf_ci.py, action.yml):
+#   receipt.json  - what was approved and the scopes the run was held to
+#   audit.jsonl   - the hash-chained trail the receipt commits to
+#   config.json   - the governed layout
+# Everything else here is local working state.
+*
+!.gitignore
+!receipt.json
+!audit.jsonl
+!config.json
+"""
+
+
+def ensure_gitignore():
+    """Commit the evidence, ignore the working state - unless told otherwise.
+
+    Written once, only if missing: a project that has decided differently
+    keeps its decision. Never fatal; a read-only checkout still governs.
+    """
+    path = os.path.join(state_dir(), ".gitignore")
+    if os.path.exists(path):
+        return
+    try:
+        with open(path, "x", encoding="utf-8", newline="\n") as f:
+            f.write(GITIGNORE)
+    except OSError:
+        pass
+
+
 def main():
     p = argparse.ArgumentParser(prog="cf_state.py")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -1500,6 +1533,7 @@ def main():
         return
 
     os.makedirs(state_dir(), exist_ok=True)
+    ensure_gitignore()
     lock = lock_path()
     if not acquire_lock(lock):
         sys.exit(
