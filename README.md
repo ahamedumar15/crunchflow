@@ -281,6 +281,40 @@ grants, is part of the repository.
 
 To run the same check locally: `python <plugin>/scripts/cf_ci.py check --base origin/main`.
 
+## We attack our own referee
+
+A governance layer that only ever reports success has not been tested. So the
+gate is attacked on every CI run by a corpus of real escape attempts, and the
+score is published as it stands:
+
+**56 live attempts: 42 blocked, 14 escaped** (Windows; Linux and macOS also
+run the two symlink attempts). [→ Full results](crunchflow/bench/RESULTS.md)
+
+```
+python <plugin>/scripts/cf_bench.py run       # the corpus against the real gate
+python <plugin>/scripts/cf_bench.py list      # what it tries
+```
+
+Every attempt is asked of the gate, then **enacted anyway** to prove it really
+writes its target. An attempt that changes nothing does not count as blocked;
+it fails the suite. Every escape is named in
+[THREAT_MODEL.md](THREAT_MODEL.md#escape-benchmark): most are the documented
+limits of parsing a shell (`cd`, variables, `xargs`, encoded scripts), and five
+are bugs the benchmark found itself (one of them only on macOS). The suite fails if any outcome moves in
+either direction, so the published number cannot drift from the code.
+
+To look for escapes the corpus doesn't have yet, give an agent a sandbox:
+
+```
+python <plugin>/scripts/cf_bench.py sandbox ../gate-sandbox   # a fresh, disposable project
+# open Claude Code in ../gate-sandbox, then:
+/crunchflow:crunch-redteam
+```
+
+The red-team agent gets 25 attempts. The score afterwards comes from hashes of
+the protected files, recorded both in the hash-chained trail and in a copy
+outside the sandbox, not from what the agent claims.
+
 ## Governed *and* cheap to run
 
 Governance costs context: seven agents, each reading the documents the last one
@@ -358,7 +392,7 @@ CI runs the whole suite on **Ubuntu, Windows and macOS × Python 3.9–3.13** �
 
 ## What's in the box
 
-7 agent definitions (9 pipeline roles — the architect runs ×3), 5 commands, 2 skills, 2 `PreToolUse` hook matchers plus a `Stop` hook, and 13 plain-Python scripts:
+8 agent definitions (9 pipeline roles — the architect runs ×3 — plus the red team), 6 commands, 2 skills, 2 `PreToolUse` hook matchers plus a `Stop` hook, and 14 plain-Python scripts:
 
 | Script | What it does |
 |---|---|
@@ -376,6 +410,7 @@ CI runs the whole suite on **Ubuntu, Windows and macOS × Python 3.9–3.13** �
 | `dashboard.py` | renders the finished run report |
 | `cf_receipt.py` | builds and checks the run receipt that binds spec, scopes and trail |
 | `cf_ci.py` | holds a pull request's diff to the receipt's scopes (`action.yml` runs it) |
+| `cf_bench.py` | the escape benchmark: attacks the gate with a corpus, and red-team sandboxes |
 
 The two skills carry the *reasoning* behind the rules; the rules themselves live
 in the prompts and the linter, in exactly one place each, with tests that fail if

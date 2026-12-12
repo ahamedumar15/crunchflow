@@ -98,7 +98,7 @@ class WiringTest(unittest.TestCase):
         expected = {
             "analyst.md": False, "architect.md": False, "judge.md": False,
             "planner.md": False, "developer.md": True, "qa.md": True,
-            "release.md": True,
+            "release.md": True, "redteam.md": True,
         }
         for name, may_shell in expected.items():
             path = os.path.join(ROOT, "agents", name)
@@ -110,7 +110,7 @@ class WiringTest(unittest.TestCase):
     def test_every_shipped_command_has_frontmatter(self):
         """A command with no description does not appear in the /-menu."""
         expected = {"crunch.md", "crunch-approve.md", "crunch-status.md",
-                    "govern.md", "govern-end.md"}
+                    "govern.md", "govern-end.md", "crunch-redteam.md"}
         found = set(os.listdir(os.path.join(ROOT, "commands")))
         self.assertEqual(expected, found)
         for name in sorted(found):
@@ -254,7 +254,9 @@ class DispatcherDisciplineTest(unittest.TestCase):
                                   "%s.md does not declare %s" % (role, name))
 
     def test_every_role_is_parsed_by_one_of_the_two_commands(self):
-        both = self.crunch + self.approve
+        """The pipeline's roles by the two pipeline commands; the red team,
+        which runs outside any pipeline, by its own command."""
+        both = self.crunch + self.approve + text_of("commands", "crunch-redteam.md")
         for role in self.handoff.ROLES:
             self.assertIn("HANDOFF parse %s" % role, both,
                           "no command parses the %s handoff" % role)
