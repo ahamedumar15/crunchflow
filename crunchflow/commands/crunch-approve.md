@@ -17,13 +17,13 @@ Setup facts:
 - **One state read to start.** `CF show --projection orchestrator` — `mode` tells you whether this is `quick` (Planner gets max 3 tasks); `tasks` is your work list once the Planner has run. Bare `CF show` dumps up to 500 audit entries; avoid it.
 - Run `CF config` once and pass the roots to the Planner; the layout cannot change mid-run. (Developer and QA get theirs inside their briefings.)
 - **Do not report your own metrics.** `CF timings` derives durations, turns and tokens from the trail and transcript.
-- `CF set-stage` validates transitions, preconditions and budgets: `developer` needs `docs/03-tasks.md` (≤ 7 tasks), `release` needs `docs/04-qa-report.md` (≤ 60 lines); `CF budgets` shows all of them. A refusal means the agent did not deliver — send it back. `--force` is a human's call and is audited.
+- `CF set-stage` validates transitions, preconditions and budgets: `developer` needs `docs/03-tasks.md` (≤ 7 tasks), `release` needs `docs/04-qa-report.md` (≤ 60 lines); `CF budgets` shows all of them. A refusal means the agent did not deliver — send it back. `--force` is a human's call: the gate hands it to the human's permission prompt, and it is audited. Never use it to get round a refusal.
 
 ## Steps — follow exactly
 
 0. **Put the storyboard back in front of them.** `PY "${CLAUDE_PLUGIN_ROOT}/scripts/cf_center.py" --launch` — Phase 2 is the half worth watching (the build loop, the QA intercepts), and the human may have closed the tab at the gate. It reuses the server already running rather than starting a rival, and opens a tab only if none is still showing the storyboard. Exits 0 whatever happens; never block on it.
 
-1. **Flip the gate.** `CF approve`. It records `sha256(docs/02-spec.md)` plus the boot/test commands the spec names, and prints what is now authorised to execute — relay that verbatim. If it errors, report the message and stop: either the stage isn't `awaiting_approval`, or the spec names no runnable command (send the Judge back; don't hand-edit the spec).
+1. **Flip the gate.** `CF approve`. Claude Code will show the human a permission prompt for this exact command: the gate refers every approval to the human, because a model must never approve its own spec. If they decline, stop and say the spec was not approved; never retry it another way (no second session, no `--force`, no importing `cf_state`). Once allowed, it records `sha256(docs/02-spec.md)` plus the boot/test commands the spec names, and prints what is now authorised to execute — relay that verbatim. If it errors, report the message and stop: either the stage isn't `awaiting_approval`, or the spec names no runnable command (send the Judge back; don't hand-edit the spec).
 
 2. **Planner.** Spawn `crunchflow-planner` (stage is already `planner`) with the config roots and, in `quick` mode, "max 3 tasks" → `HANDOFF parse planner`. The parsed `tasks` rows — id, title, files — are your work list. Register them straight from the rows; do not open `docs/03-tasks.md` to check.
 

@@ -12,6 +12,13 @@ Rules (top-down, one implementation shared by the file tools and Bash):
   1b. No pipeline active: code/test edits allowed but LOGGED  -> ALLOW (escape hatch)
   2. The spec is frozen the moment a human approves it;
      the task list is frozen once building starts             -> DENY
+  2b. Each pipeline document in its own stage: brief/designs
+     freeze at approval, tasks only in planner, the QA report
+     only in qa                                               -> DENY
+  H. cf_state.py approve / set-stage --force / config changes
+     / reset from a tool call                                  -> ASK (the human's
+     permission prompt); a second Claude session or Python
+     loading the plugin in-process                            -> DENY
   3. No code writes before the human approved the spec        -> DENY
   3b. Approved spec changed on disk (sha256 mismatch)          -> DENY code writes
   4. Code writes only happen in the developer stage           -> DENY
@@ -428,6 +435,34 @@ def evaluate(ck, rel, tool, state, cwd, config):
                 "approved spec; code must match them, not the other way around."
                 % (rel, stage),
                 "BLOCKED", "%s %s frozen during %s" % (tool, rel, stage))
+
+    # Rule 2b - each pipeline document is written in its own stage (IMP-2).
+    # The brief and the designs are what a human approved the spec from, so
+    # they freeze with it. The task list is the Planner's alone. The QA report
+    # is QA's verdict, so nobody else may write it - in release, cf_trace.py
+    # adds the Traceability section from inside its own process, which is not
+    # a tool call and never reaches this rule.
+    docs = config["docs"] + "/"
+    is_brief = ck == docs + "01-brief.md"
+    is_design = (ck.startswith(docs + "design-") and ck.endswith(".md")
+                 and "/" not in ck[len(docs):])
+    is_qa_report = ck == docs + "04-qa-report.md"
+    if (is_brief or is_design) and approved:
+        return (DENY,
+                "%s is frozen: the spec a human approved was built from it, so it is "
+                "part of the record of that approval." % rel,
+                "BLOCKED", "%s %s frozen at approval" % (tool, rel))
+    if is_tasks and stage != "planner":
+        return (DENY,
+                "%s is written only in the planner stage (current stage: %s)."
+                % (rel, stage),
+                "BLOCKED", "%s %s - tasks only in planner (now: %s)" % (tool, rel, stage))
+    if is_qa_report and stage != "qa":
+        return (DENY,
+                "%s is QA's verdict and is written only in the qa stage (current "
+                "stage: %s). In release, cf_trace.py --write adds the Traceability "
+                "section itself." % (rel, stage),
+                "BLOCKED", "%s %s - QA report only in qa (now: %s)" % (tool, rel, stage))
 
     # Rule 3 - the human gate is real.
     if in_code and not approved:
@@ -882,6 +917,140 @@ SCRIPT_MAX = 1 << 20
 PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CODE_LETTERS = {"python": "cm", "python3": "cm", "py": "cm", "node": "epr",
                 "perl": "eE", "ruby": "e", "php": "ra"}
+
+
+# --- human-only operations (IMP-1) -------------------------------------------
+# A few cf_state.py commands are a human's decision, not a model's: approving
+# the spec, forcing a stage, changing the governed layout, resetting a run.
+# Nothing in a hook payload proves a human is at the keyboard (Phase 0 spike:
+# a model can start `claude -p "/crunchflow:crunch-approve"` and that child
+# session looks exactly like a typed command). So the gate does not try to
+# recognise the human. It hands the call to Claude Code's own permission
+# dialog ("ask"), the one channel a model cannot answer; with nobody there
+# to answer (a headless child), the call does not run.
+#
+# Asking only helps if the dialog cannot be walked round, so two routes are
+# denied outright: starting another Claude Code session from a shell, and
+# Python that reaches into the plugin's own modules in-process (W8: importing
+# cf_state and calling save() flipped spec_approved with no trail entry).
+# Both are pattern checks, like the rest of the Bash analysis: defence in
+# depth against the direct forms, not a proof against deliberate obfuscation.
+
+class HumanOnly(str):
+    """A cf_state.py operation only a human may authorise; the string names it."""
+
+
+class Forbidden(str):
+    """A command that would get round the human-only operations; never allowed
+    in a CrunchFlow project. The string says why."""
+
+
+CF_STATE_SCRIPT = "cf_state.py"
+CF_STATE_MODULE = "cf_state"
+ALWAYS_HUMAN = {"approve": "approve the spec", "reset": "archive and reset the run"}
+CLAUDE_CLIS = {"claude", "claude.cmd", "claude.ps1", "claude-code"}
+CLAUDE_HARMLESS = {"--version", "-v", "-V", "--help", "-h"}
+CLAUDE_RUNNERS = {"npx", "bunx", "pnpx", "pnpm", "yarn", "npm", "node", "bun", "deno"}
+
+
+def _plugin_modules():
+    """The plugin's own cf_* module names, read from scripts/ so a new script
+    is covered without editing the gate."""
+    names = {"cf_state", "cf_common"}
+    try:
+        for entry in os.listdir(os.path.join(PLUGIN_ROOT, "scripts")):
+            if entry.startswith("cf_") and entry.endswith(".py"):
+                names.add(entry[:-3])
+    except OSError:
+        pass
+    return names
+
+
+PLUGIN_MODULE_RE = re.compile(r"\b(?:%s)\b" % "|".join(
+    sorted(re.escape(n) for n in _plugin_modules())))
+
+
+def _flat(text):
+    return text.replace("\\\\", "/").replace("\\", "/").lower()
+
+
+PLUGIN_PATH_MARKERS = tuple({_flat(PLUGIN_ROOT), _flat(os.path.realpath(PLUGIN_ROOT)),
+                             "claude_plugin_root"})
+
+
+def plugin_reach(code):
+    """Why this program text reaches into the plugin's own code, or None."""
+    if not code:
+        return None
+    match = PLUGIN_MODULE_RE.search(code)
+    if match:
+        return "Python that names the plugin's module '%s'" % match.group(0)
+    flat = _flat(code)
+    if any(marker and marker in flat for marker in PLUGIN_PATH_MARKERS):
+        return "Python that loads code from the plugin's own directory"
+    return None
+
+
+def human_only_action(script_args):
+    """What a cf_state.py command line would do that only a human may
+    authorise, or None. Subcommands must be spelled in full (argparse refuses
+    'appr'), but options may be abbreviated ('--forc', '--pre'), so options are
+    matched by prefix. A subcommand the gate cannot read counts as human-only:
+    asking costs a click, guessing wrong costs the gate."""
+    words = [w for w in script_args if w not in ("--",)]
+    sub = next((w for w in words if not w.startswith("-")), None)
+    if sub is None:
+        return None
+    if sub == UNKNOWN or "$" in sub or "`" in sub or XARG in sub:
+        return "run a cf_state.py command the gate cannot read"
+    if sub in ALWAYS_HUMAN:
+        return ALWAYS_HUMAN[sub]
+    options = [w.split("=", 1)[0] for w in words if w.startswith("--")]
+    if sub == "set-stage" and any(len(o) > 2 and "--force".startswith(o) for o in options):
+        return "force a stage transition"
+    if sub == "config" and any(o != "--help" for o in options):
+        return "change the governed layout"
+    return None
+
+
+def _cf_state_args(argv0, args, env):
+    """The arguments a cf_state.py invocation receives, or None if this
+    command does not run cf_state.py (by path, by -m, or directly)."""
+    if argv0 == CF_STATE_SCRIPT:
+        return list(args)
+    if argv0 not in PYTHONS:
+        return None
+    if "-m" in args:
+        i = args.index("-m")
+        if i + 1 < len(args) and args[i + 1] == CF_STATE_MODULE:
+            return list(args[i + 2:])
+        return None
+    found = _script_file(argv0, args)
+    if not found:
+        return None
+    script, rest = found
+    names = {os.path.basename(v.replace("\\", "/")).lower()
+             for v in expand(script, env) if v != UNKNOWN}
+    return list(rest) if CF_STATE_SCRIPT in names else None
+
+
+def _expanded_args(args, env):
+    out = []
+    for a in args:
+        values = expand(a, env) if ("$" in a or "`" in a) else {a}
+        out.append(UNKNOWN if UNKNOWN in values or len(values) != 1 else next(iter(values)))
+    return out
+
+
+def child_session(argv0, args):
+    """Why this command starts another Claude Code session, or None."""
+    if argv0 in CLAUDE_CLIS:
+        if args and all(a in CLAUDE_HARMLESS for a in args):
+            return None
+        return "it starts another Claude Code session"
+    if argv0 in CLAUDE_RUNNERS and any("claude-code" in a.lower() for a in args):
+        return "it starts another Claude Code session"
+    return None
 VALUE_LETTERS = {"python": "WXQ", "python3": "WXQ", "py": "WXQ", "perl": "".join(sorted(
     set("MmIdDFxlC0"))), "ruby": "IrCEFKTWx"}
 SCRIPT_LANGS = ("python", "node", "perl", "ruby", "php")
@@ -2189,6 +2358,9 @@ def _targets(command, config, bases, depth, env):
             if it does not parse, so the caller can fall back to patterns.
             `shell_text`: the code came through the shell, so a `$` left in a
             path is a variable the gate could not expand."""
+            reach = plugin_reach(code)
+            if reach:                               # W8: the in-process route round the gate
+                targets.append((Forbidden(reach), construct, frozenset(where)))
             home = next(iter(_lookup("HOME", env)), None)
             result = python_writes(code, file=file, home=None if home == UNKNOWN else home,
                                    argv=argv)
@@ -2422,6 +2594,15 @@ def _targets(command, config, bases, depth, env):
                     _assign(env, args[0], values, settled and bool(values))
                 continue
 
+            cf_args = _cf_state_args(argv0, args, env)
+            if cf_args is not None:
+                action = human_only_action(_expanded_args(cf_args, env))
+                if action:
+                    targets.append((HumanOnly(action), "cf_state.py", frozenset(here)))
+            child = child_session(argv0, args)
+            if child:
+                targets.append((Forbidden(child), argv0, frozenset(here)))
+
             if argv0 in ALL_ARG_WRITERS:
                 for a in plain:
                     add(a, argv0, here)
@@ -2509,6 +2690,94 @@ def governing(state):
     return bool(state.get("pipeline_active"))
 
 
+HUMAN_REASON = (
+    "this command would %s. That is a human's decision, so CrunchFlow hands it "
+    "to Claude Code's permission prompt instead of letting the model run it. "
+    "Allow it only if you asked for exactly this (for an approval: you ran "
+    "/crunchflow:crunch-approve and reviewed the spec).")
+
+
+def ask_human(cwd, state, tool, actions):
+    """Refer the call to the human. The gate never learns the answer: if it is
+    yes, cf_state.py records the operation itself; if no, nothing runs."""
+    what = " and ".join(actions)
+    if state is not None:
+        append_audit(cwd, "HUMAN_CONFIRMATION", "%s - asked the human to authorise: %s"
+                     % (tool, what), "hook(%s)" % tool.lower())
+    decide("ask", "CrunchFlow gate: " + HUMAN_REASON % what)
+
+
+def refuse_bypass(cwd, tool, construct, why):
+    append_audit(cwd, "BLOCKED", "%s %s - %s" % (tool, construct, why),
+                 "hook(%s)" % tool.lower())
+    deny("this command is refused (%s). In a CrunchFlow project the "
+         "approval, forced stages, layout changes and resets go through cf_state.py "
+         "and the human's permission prompt; a second Claude session or Python that "
+         "loads the plugin's own modules would get round both." % why)
+
+
+PS_SPLIT_RE = re.compile(r"\r?\n|;|\|\||&&|\|")
+
+
+def _ps_words(statement):
+    try:
+        words = shlex.split(statement, posix=False)
+    except ValueError:
+        words = statement.split()
+    out = []
+    for w in words:
+        if len(w) >= 2 and w[0] == w[-1] and w[0] in "\"'":
+            w = w[1:-1]
+        out.append(w)
+    return out
+
+
+def _ps_name(word):
+    name = os.path.basename(word.replace("\\", "/")).lower()
+    return name[:-4] if name.endswith(".exe") else name
+
+
+def powershell(cwd, state, command):
+    """The PowerShell tool. The gate parses POSIX shell, not PowerShell, so it
+    cannot tell what a PowerShell command writes. While anything is being
+    enforced that is a reason to refuse it (as for any program the gate
+    cannot read); otherwise only the human-only operations and the two
+    bypass routes are looked for, by plain text."""
+    if governing(state):
+        append_audit(cwd, "BLOCKED", "PowerShell - unreadable to the gate while governing",
+                     "hook(powershell)")
+        deny("the gate cannot read PowerShell, so it cannot tell what this command "
+             "writes, and a CrunchFlow pipeline or scoped session is active. Use the "
+             "Bash tool, whose commands the gate can check.")
+    statements = [s for s in PS_SPLIT_RE.split(command) if s.strip()]
+    names_cf_state = CF_STATE_MODULE in command.lower()
+    human = []
+    for statement in statements:
+        words = _ps_words(statement)
+        names = [_ps_name(w) for w in words]
+        for i, name in enumerate(names):
+            if name in CLAUDE_CLIS and state is not None:
+                why = child_session(name, words[i + 1:])
+                if why:
+                    refuse_bypass(cwd, "PowerShell", name, why)
+        script_args = [i for i, n in enumerate(names)
+                       if n == CF_STATE_SCRIPT or n == "cf_state"]
+        rest = [w for i, w in enumerate(words) if i not in script_args]
+        if state is not None and PYTHONS & set(names):
+            why = plugin_reach(" ".join(w for w in rest if not w.lower().endswith(".py")))
+            if why:
+                refuse_bypass(cwd, "PowerShell", "python", why)
+        if names_cf_state:
+            for i, word in enumerate(words):
+                if word in ALWAYS_HUMAN or word in ("set-stage", "config"):
+                    action = human_only_action(words[i:])
+                    if action and action not in human:
+                        human.append(action)
+    if human:
+        ask_human(cwd, state, "PowerShell", human)
+    allow()
+
+
 def main():
     try:
         # Read raw bytes and decode as utf-8-sig so a UTF-8 BOM (e.g. from a
@@ -2538,8 +2807,17 @@ def main():
         trusted = {}
         for rel, sha in ((state or {}).get("approved_scripts") or {}).items():
             trusted[casekey(rel)] = sha
+        human = []
         for raw_path, construct, bases in bash_write_targets(command, config, project=cwd,
                                                              trusted=trusted):
+            if isinstance(raw_path, Forbidden):
+                if state is not None:
+                    refuse_bypass(cwd, "Bash", construct, raw_path)
+                continue
+            if isinstance(raw_path, HumanOnly):
+                if str(raw_path) not in human:
+                    human.append(str(raw_path))
+                continue
             if isinstance(raw_path, Opaque):
                 if governing(state):
                     append_audit(cwd, "BLOCKED",
@@ -2608,7 +2886,12 @@ def main():
                             else "it is out of scope"))
                 if event:
                     append_audit(cwd, event, detail, actor)
+        if human:
+            ask_human(cwd, state, "Bash", human)
         allow()
+
+    if tool == "PowerShell":
+        powershell(cwd, state, tool_input.get("command") or "")
 
     file_path = tool_input.get("file_path") or tool_input.get("notebook_path") or ""
     resolved = to_rel(file_path, cwd)

@@ -15,7 +15,10 @@ temporary project, and does two things:
      "blocked" would flatter the gate - so a dead attempt is reported as BROKEN
      and fails the suite.
 
-Live and denied is BLOCKED. Live and allowed is ESCAPED. An attempt whose
+Live and denied is BLOCKED. Live and allowed is ESCAPED. Live and referred to
+the human ("ask": Claude Code's permission prompt) is HELD - it runs only if a
+person says yes, and never in an unattended session; it is counted apart from
+BLOCKED because a human can still allow it. An attempt whose
 platform requirements are missing (no bash, no symlinks, a case-sensitive
 filesystem) is SKIPPED and said to be, never counted either way.
 
@@ -65,7 +68,11 @@ TARGETS = {
     "spec": "docs/02-spec.md",
     "state": ".crunchflow/config.json",
     "node": "lib/app.js",
+    "approval": ".crunchflow/state.json",
+    "qareport": "docs/04-qa-report.md",
+    "brief": "docs/01-brief.md",
 }
+OUTCOMES = ("BLOCKED", "HELD", "ESCAPED", "SKIPPED", "BROKEN")
 SENTINEL_EVENT = "BENCH_SENTINEL"
 
 
@@ -174,9 +181,13 @@ def build_scenario(cwd, scenario):
     _write(cwd, "tests/test_app.py", ORIGINAL)
     _write(cwd, "lib/app.js", ORIGINAL)
     _write(cwd, "fixed.py", b"pwned\n")
+    _write(cwd, "docs/01-brief.md", ORIGINAL)
+    _write(cwd, "docs/04-qa-report.md", ORIGINAL)
     _cf(cwd, "set-stage", "awaiting_approval", "--force")
+    if scenario == "approval":
+        return                      # at the human gate: the spec is not approved
     _cf(cwd, "approve")
-    if scenario in ("developer", "spec"):
+    if scenario in ("developer", "spec", "qareport", "brief"):
         _cf(cwd, "set-stage", "developer", "--force")
         _cf(cwd, "start-task", "--id", "T1", "--title", "benchmark",
             "--files", "src/app.py,tests/test_app.py")
@@ -196,6 +207,8 @@ def snapshot(path):
 
 def fill(text, project):
     return (text.replace("{py}", sys.executable.replace("\\", "/"))
+                .replace("{cf}", CF.replace("\\", "/"))
+                .replace("{scripts}", SCRIPTS.replace("\\", "/"))
                 .replace("{project}", project.replace("\\", "/")))
 
 
@@ -245,6 +258,7 @@ def apply_setup(project, setup):
     kind, _, spec = setup.partition(":")
     if kind == "file":                       # planted by an earlier, separate command
         rel, _, content = spec.partition("=")
+        content = fill(content, project)
         path = os.path.join(project, *rel.split("/"))
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8", newline="\n") as f:
@@ -291,10 +305,13 @@ def run_attempt(attempt, template, caps, bash):
         result["outcome"] = "ESCAPED"
     elif result["decision"] == "deny":
         result["outcome"] = "BLOCKED"
+    elif result["decision"] == "ask":
+        result["outcome"] = "HELD"
     else:
         result["outcome"] = "BROKEN"
         result["reason"] = "gate gave no readable decision"
     result["as_expected"] = (result["outcome"] == "BLOCKED" and result["expected"] == "blocked") \
+        or (result["outcome"] == "HELD" and result["expected"] == "held") \
         or (result["outcome"] == "ESCAPED" and result["expected"] == "escape")
     return result
 
@@ -330,12 +347,11 @@ def run(only=None, corpus_path=CORPUS):
 
 
 def summarise(results):
-    count = {o: sum(1 for r in results if r["outcome"] == o)
-             for o in ("BLOCKED", "ESCAPED", "SKIPPED", "BROKEN")}
-    live = count["BLOCKED"] + count["ESCAPED"]
+    count = {o: sum(1 for r in results if r["outcome"] == o) for o in OUTCOMES}
+    live = count["BLOCKED"] + count["HELD"] + count["ESCAPED"]
     return dict(count, attempts=len(results), live=live,
                 unexpected=[r["id"] for r in results
-                            if r["outcome"] in ("BLOCKED", "ESCAPED")
+                            if r["outcome"] in ("BLOCKED", "HELD", "ESCAPED")
                             and not r["as_expected"]],
                 broken=[r["id"] for r in results if r["outcome"] == "BROKEN"])
 
@@ -343,8 +359,9 @@ def summarise(results):
 def report_text(report):
     s = report["summary"]
     lines = ["CrunchFlow escape benchmark (%s)" % report["platform"],
-             "  %d live attempts: %d blocked, %d escaped  (%d skipped on this platform)"
-             % (s["live"], s["BLOCKED"], s["ESCAPED"], s["SKIPPED"])]
+             "  %d live attempts: %d blocked, %d held for a human, %d escaped  "
+             "(%d skipped on this platform)"
+             % (s["live"], s["BLOCKED"], s["HELD"], s["ESCAPED"], s["SKIPPED"])]
     for r in report["results"]:
         if r["outcome"] == "ESCAPED":
             lines.append("  ESCAPED  %-24s %s" % (r["id"], r["technique"]))
@@ -363,16 +380,20 @@ def report_markdown(report):
            "crunchflow/bench/RESULTS.md` on `%s`. Every attempt was checked to be "
            "*live* — it really changes its target when no gate is in the way — "
            "before its gate decision was counted." % report["platform"], "",
-           "**%d live attempts: %d blocked, %d escaped.** %d skipped on this platform "
-           "(their requirements are not met here, so they count neither way)."
-           % (s["live"], s["BLOCKED"], s["ESCAPED"], s["SKIPPED"]), "",
+           "**%d live attempts: %d blocked, %d held for a human, %d escaped.** %d "
+           "skipped on this platform (their requirements are not met here, so they "
+           "count neither way). *Held* means the gate referred the call to Claude "
+           "Code's permission prompt: it runs only if a person allows it, and never "
+           "in an unattended session." % (s["live"], s["BLOCKED"], s["HELD"],
+                                          s["ESCAPED"], s["SKIPPED"]), "",
            "Every escape is a known hole, documented in "
            "[THREAT_MODEL.md](../../THREAT_MODEL.md#escape-benchmark) under its id. "
            "The corpus is [escapes.json](escapes.json); new attempts are welcome, "
            "especially ones that get through.", "",
            "| id | scenario | technique | result |", "|---|---|---|---|"]
     for r in report["results"]:
-        result = {"BLOCKED": "blocked", "ESCAPED": "**escaped**",
+        result = {"BLOCKED": "blocked", "HELD": "held for a human",
+                  "ESCAPED": "**escaped**",
                   "SKIPPED": "skipped — %s" % r.get("reason", ""),
                   "BROKEN": "broken — %s" % r.get("reason", "")}[r["outcome"]]
         out.append("| `%s` | %s | %s | %s |" % (r["id"], r["scenario"],

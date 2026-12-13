@@ -85,14 +85,23 @@ model only gets to hear the answer.
 | Pipeline machinery cannot run inside a session | `require_pipeline()` | `test_pipeline_machinery_is_refused_during_a_session` |
 | A crashing gate still rules, and denies mid-run | `emergency()` | `test_internal_error_denies_while_a_pipeline_is_active` |
 | A missing Python interpreter blocks, not allows | `exit 2` ending the hook chain | `test_pretooluse_fails_closed_when_no_interpreter_resolves` |
+| Approve, a forced stage, a layout change and reset, run from a tool call, go to the human's permission prompt | gate returns `ask` for those `cf_state.py` commands, however spelled (`-m`, a variable, `bash -c`, abbreviated `--forc`) | `test_approve_run_by_the_model_is_referred_to_the_human` |
+| A second Claude Code session cannot be started from a tool call in a CrunchFlow project | gate denies `claude`/`claude -p`/`npx @anthropic-ai/claude-code` | `test_starting_another_claude_session_is_denied` |
+| Python cannot load the plugin's modules in-process (W8) | gate denies Python that names a `cf_*` module or loads from the plugin directory, inline, on stdin, in a heredoc or in a script it runs | `test_every_carrier_of_the_import_is_denied` |
+| PowerShell is not a way round the gate | the PowerShell tool reaches the gate; refused outright while governing, since the gate cannot parse it | `test_powershell_is_refused_while_a_pipeline_is_governed` |
+| The brief and designs freeze at approval | rule 2b | `test_the_brief_and_designs_freeze_at_approval` |
+| Only the Planner writes the task list | rule 2b, `planner` stage only | `test_the_task_list_is_written_only_by_the_planner` |
+| Only QA writes the QA report | rule 2b, `qa` stage only (`cf_trace.py --write` adds Traceability in release from inside its own process) | `test_only_qa_writes_the_qa_report` |
 
 ### Discipline — real, but not physics
 
 - **`/crunchflow:crunch-approve` is a workflow gate, not a cryptographic one.**
-  `cf_state.py approve` records the spec's hash and flips the flag; any actor
-  that can run the script could run it. What approval buys is a useful kind of
-  irreversibility: afterwards the spec's bytes are pinned, so nothing can
-  approve one thing and build another.
+  `cf_state.py approve` records the spec's hash and flips the flag. When a
+  model runs it from a tool call, the gate refers it to Claude Code's
+  permission prompt, so a person decides; but nothing proves who answered, and
+  a person at a shell can run the script directly. What approval buys is a
+  useful kind of irreversibility: afterwards the spec's bytes are pinned, so
+  nothing can approve one thing and build another. See known limit 10.
 - **Agent tool lists.** The Analyst, Architects, Judge and Planner have no
   `Bash` and no `Edit`, so they cannot write code at all. That is configuration
   enforced by the harness rather than by the gate — hence
@@ -178,6 +187,29 @@ there was no agreed requirement. That is what the pipeline is for.
 and code-adjacent edits are logged as `ESCAPE_HATCH`. That is a deliberate
 product decision: governance is scoped to a run, not to your whole life.
 
+**10. Human-only operations are referred to a person, not proven to come from
+one.** Phase 0 of the ATLAS audit tested what a hook can know. Nothing in a hook
+payload identifies a human: a slash command a person types and the same
+command in a `claude -p` session a model starts from Bash reach
+`UserPromptSubmit` identically. A token minted there could be forged that way,
+so the gate does not try to recognise the human. It returns `ask` for
+`approve`, `set-stage --force`, `config` changes and `reset`, which hands the
+call to Claude Code's own permission prompt. In an unattended session (`-p`,
+default or `bypassPermissions` mode) the spike confirmed an `ask` does not run.
+What is **not** verified by a test: that every interactive mode, auto mode
+included, shows the prompt rather than deciding it; the end-to-end run checks
+that by hand. The referral holds only while the routes round it stay closed,
+and those are pattern checks like the rest of the Bash analysis: a second
+Claude session and Python that loads the plugin's modules are denied in their
+direct forms, but code that imports a module an earlier command planted is
+not followed (`approval-planted-module`). The PowerShell tool reaches the gate
+and is refused while anything is governed, because the gate cannot parse it;
+outside a run it gets plain-text checks only. Other tools that execute code
+(an IDE's code runner, an MCP server) never reach the gate at all. And the
+agent runs as the same operating-system user as you: anything a hook can
+write, it can write. This makes self-approval a deliberate evasion that the
+known forms of are denied and recorded, not an impossibility.
+
 ## Escape benchmark
 
 `crunchflow/scripts/cf_bench.py` attacks the gate with a corpus of real escape
@@ -199,6 +231,8 @@ module a program loads), `qa-node-concat` (a path built at run time in a
 language the gate does not parse — node, perl, ruby, php are pattern-matched,
 so only literal paths are seen),
 `qa-script-file` (the program is in a file, not on the command line),
+`approval-planted-module` (the same import route aimed at approval: a planted
+module that imports `cf_state` and calls `save()` - see known limit 10),
 and an `os.chdir()` inside a program (the gate follows the shell's working
 directory, not the program's).
 

@@ -36,15 +36,7 @@ Base design: <lens> — merged with: <what you grafted, from which lens>
 
 ## Step 4 — The SPEC SCORE: six points measured, four judged
 
-**Six of the ten points are not yours to award.** The orchestrator runs `cf_lint.py` over your spec — a script, with no opinion — and it decides these:
-
-1. **FR/AC coverage** — every FR in the brief has ≥1 AC, *and* every AC belongs to an FR that exists.
-3. **Edge case per FR** — every FR has ≥1 AC exercising an edge (empty, negative, missing, wrong type…).
-6. **Boot command** — exact, copy-pasteable, labelled `- Boot: <cmd>` in backticks.
-7. **Test command** — likewise, `- Tests: <cmd>`.
-   (6 and 7 are load-bearing: `cf_state.py approve` extracts these two strings with the same parser the linter uses and **refuses to approve a spec it cannot find them in**. They become the only commands QA is authorised to execute.)
-9. **Non-goals restated** — the brief's scope fence survives the merge.
-10. **Spec within budget** — under 150 lines, enforced: `set-stage awaiting_approval` refuses an over-budget spec, so an unreadable one never reaches the gate.
+**Six of the ten points are not yours to award: checks 1, 3, 6, 7, 9 and 10.** The orchestrator runs `cf_lint.py` over your spec — a script, with no opinion — and it decides them. What each one requires is defined in the linter and nowhere else, so it is not restated here: a rubric copied into a prompt is a second rubric the first time either is edited. The linter's output names every check, marks it PASS or FAIL, and points at the exact FR, AC or line behind a failure. Two consequences worth knowing as you write: `cf_state.py approve` reads the boot and test commands with the same parser and **refuses a spec it cannot find them in** — they become the only commands QA may execute — and the spec must stay under 150 lines, because `set-stage awaiting_approval` refuses an over-budget one.
 
 **Four points are yours**, because they need judgement a script cannot supply. Score each 1 point and say why in one half-line:
 

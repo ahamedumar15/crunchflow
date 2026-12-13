@@ -17,7 +17,7 @@ Setup facts:
 - **Resolve the layout once, first.** `CF config` prints the code/test/QA/docs roots the gate governs by. If it suggests a preset, give the user the one-line command and let them decide — never set it yourself mid-run.
 - `--quick` in `$ARGUMENTS` = demo mode: **1 architect instead of 3, and the Planner gets max 3 tasks later**.
 - **Do not report your own metrics.** `CF timings` derives stage durations, turns and tokens from the trail and transcript.
-- **Stage order is validated.** `CF set-stage <s>` refuses an illegal transition, a missing input artefact, or an over-budget one (brief ≤ 80 lines, each design ≤ 120, spec ≤ 150). An error means the previous stage did not deliver — send that agent back. `--force` is a human's call and is audited.
+- **Stage order is validated.** `CF set-stage <s>` refuses an illegal transition, a missing input artefact, or an over-budget one (brief ≤ 80 lines, each design ≤ 120, spec ≤ 150). An error means the previous stage did not deliver — send that agent back. `--force` is a human's call: the gate hands it to the human's permission prompt, and it is audited. Never use it to get round a refusal.
 - **Ask state narrow questions.** `CF show --projection orchestrator` is what you dispatch on; it carries no audit trail. Bare `CF show` dumps up to 500 audit entries and is almost never what you want.
 
 ## Steps — follow exactly

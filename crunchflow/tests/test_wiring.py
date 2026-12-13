@@ -37,6 +37,13 @@ class WiringTest(unittest.TestCase):
             self.assertTrue(any(tool in (m or "") for m in matchers),
                             "%s is not governed by the gate" % tool)
 
+    def test_the_powershell_tool_reaches_the_gate_too(self):
+        """IMP-1: on Windows the main session also has a PowerShell tool. With
+        only Bash wired, `python cf_state.py approve` - or a direct write to
+        .crunchflow/state.json - through PowerShell never met the gate."""
+        matchers = [entry.get("matcher") or "" for entry in self.hooks["PreToolUse"]]
+        self.assertTrue(any("PowerShell" in m.split("|") for m in matchers))
+
     def test_every_pretooluse_hook_runs_the_gate(self):
         for entry in self.hooks["PreToolUse"]:
             for hook in entry["hooks"]:
@@ -376,6 +383,48 @@ class DispatcherDisciplineTest(unittest.TestCase):
                            (task_skill, "task-decomposition")):
             self.assertIn("Where the rules live", text, name)
             self.assertIn("not restated here", text, name)
+
+    def test_the_judge_does_not_restate_the_measured_checks(self):
+        """IMP-13: cf_lint.py is the one home of the six measured checks. The
+        Judge's prompt used to define each of them as well - two rubrics the
+        moment either is edited. It may name them by number; it may not
+        carry their definitions."""
+        sys.path.insert(0, os.path.join(ROOT, "scripts"))
+        import cf_lint
+        judge = text_of("agents", "judge.md")
+        measured = {"FR/AC coverage", "Edge-case AC per FR", "Edge case per FR",
+                    "Boot command", "Test command", "Non-goals restated",
+                    "Spec within budget"}
+        for name in sorted(measured):
+            self.assertNotIn("**%s**" % name, judge, "judge.md defines measured check: " + name)
+        judged = {n for n, _ in cf_lint.JUDGED_CHECKS}
+        measured_numbers = set(range(1, 11)) - judged
+        for number in sorted(measured_numbers):
+            self.assertNotIn("\n%d. **" % number, judge,
+                             "judge.md defines measured check %d" % number)
+        self.assertIn("cf_lint.py", judge)
+
+    def test_the_judge_owns_exactly_the_judged_checks(self):
+        """The four judged checks stay in judge.md, numbered as the linter
+        reports them, so the two halves of the score still add up to ten."""
+        sys.path.insert(0, os.path.join(ROOT, "scripts"))
+        import cf_lint
+        judge = text_of("agents", "judge.md")
+        for number, _ in cf_lint.JUDGED_CHECKS:
+            self.assertIn("\n%d. " % number, judge, "judged check %d missing" % number)
+        measured = ", ".join(str(n) for n in sorted(
+            set(range(1, 11)) - {n for n, _ in cf_lint.JUDGED_CHECKS}))
+        self.assertIn("checks " + measured.replace(", 10", " and 10"), judge)
+
+    def test_the_dispatcher_is_told_approval_is_the_humans_prompt(self):
+        """IMP-1: `CF approve` now raises Claude Code's permission prompt. A
+        dispatcher not told so would read a declined prompt as an error to
+        work round - exactly the routes the gate denies."""
+        approve = text_of("commands", "crunch-approve.md")
+        self.assertIn("permission prompt", approve)
+        self.assertIn("never retry it another way", approve)
+        for name in ("crunch.md", "crunch-approve.md"):
+            self.assertIn("Never use it to get round a refusal", text_of("commands", name))
 
     def test_the_skills_point_at_the_files_that_actually_run(self):
         self.assertIn("cf_lint.py", text_of("skills", "spec-writing", "SKILL.md"))
