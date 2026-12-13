@@ -39,6 +39,38 @@
           }
         ]
       }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python \"${CLAUDE_PLUGIN_ROOT}/hooks/integrity.py\" || python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/integrity.py\" || py -3 \"${CLAUDE_PLUGIN_ROOT}/hooks/integrity.py\" || exit 0"
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python \"${CLAUDE_PLUGIN_ROOT}/hooks/integrity.py\" || python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/integrity.py\" || py -3 \"${CLAUDE_PLUGIN_ROOT}/hooks/integrity.py\" || exit 0"
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python \"${CLAUDE_PLUGIN_ROOT}/hooks/integrity.py\" || python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/integrity.py\" || py -3 \"${CLAUDE_PLUGIN_ROOT}/hooks/integrity.py\" || exit 0"
+          }
+        ]
+      }
     ]
   }
 }

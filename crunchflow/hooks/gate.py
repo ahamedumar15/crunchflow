@@ -2894,6 +2894,24 @@ def powershell(cwd, state, command):
     allow()
 
 
+def integrity_checkpoint(cwd, state):
+    """Before any call that can change a file: undo what an earlier command
+    changed from inside a program, where this gate could not see it
+    (hooks/integrity.py, IMP-16). Its failure never changes this decision."""
+    if not governing(state):
+        return
+    try:
+        sys.modules.setdefault("gate", sys.modules[__name__])   # one copy, one config
+        import integrity                     # hooks/, beside this file
+        violations = integrity.checkpoint(cwd, None, "PreToolUse")
+    except Exception as exc:  # noqa: BLE001 - see docstring
+        append_audit(cwd, "GATE_ERROR", "integrity check failed: %s: %s"
+                     % (type(exc).__name__, exc), "hook(integrity)")
+        return
+    if violations:
+        decide(DENY, integrity.message(violations))
+
+
 def main():
     try:
         # Read raw bytes and decode as utf-8-sig so a UTF-8 BOM (e.g. from a
@@ -2917,6 +2935,7 @@ def main():
     config = load_config(cwd)
     if state and state.get("pipeline_active"):
         record_transcript(cwd, data)
+    integrity_checkpoint(cwd, state)
 
     if tool == "Bash":
         command = tool_input.get("command") or ""

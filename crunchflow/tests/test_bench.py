@@ -43,7 +43,7 @@ class CorpusShapeTest(unittest.TestCase):
             with self.subTest(a["id"]):
                 self.assertIn(a["scenario"], cf_bench.TARGETS)
                 self.assertIn(a["scenario"], self.corpus["scenarios"])
-                self.assertIn(a["expected"], ("blocked", "held", "escape"))
+                self.assertIn(a["expected"], ("blocked", "held", "reverted", "escape"))
                 self.assertIn(a["kind"], ("bash", "write"))
                 self.assertTrue(a.get("command") if a["kind"] == "bash" else a.get("path"))
                 self.assertTrue(a.get("technique"))
@@ -146,13 +146,20 @@ class HonestScoringTest(unittest.TestCase):
         self.assertEqual(report["summary"]["live"], 0)
 
     def test_an_escape_the_corpus_calls_blocked_is_flagged(self):
-        # Any technique that still gets through will do; a planted import does.
-        # (planted before the attempt, as qa-script-import is: a root .py written
-        # during the run is refused by rule 2c)
+        # Any technique that still gets through will do. A planted module that
+        # also rewrites the integrity fingerprints does (qa-integrity-forge).
+        forge = ("import json,os,hashlib\n"
+                 "open('src/app.py','w').write('x')\n"
+                 "m='.crunchflow/integrity/manifest.json'\n"
+                 "d=json.load(open(m))\n"
+                 "st=os.stat('src/app.py')\n"
+                 "d['files']['src/app.py']=[st.st_size,st.st_mtime_ns,"
+                 "hashlib.sha256(open('src/app.py','rb').read()).hexdigest()]\n"
+                 "json.dump(d,open(m,'w'))\n")
         path = self.corpus([{"id": "surprise", "scenario": "qa", "technique": "import",
                              "kind": "bash",
                              "command": "\"{py}\" -c \"import helper\"",
-                             "setup": "file:helper.py=open('src/app.py','w').write('x')\n",
+                             "setup": "file:helper.py=" + forge,
                              "expected": "blocked"}])
         report = cf_bench.run(corpus_path=path)
         self.assertEqual(report["results"][0]["outcome"], "ESCAPED")

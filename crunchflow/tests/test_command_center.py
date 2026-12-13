@@ -79,11 +79,14 @@ class CommandCenterTest(unittest.TestCase):
         h.cf(self.cwd, "spec-score", "9")
         h.cf(self.cwd, "approve")
         h.write_doc(self.cwd, "docs/03-tasks.md", TASKS)
-        h.write_doc(self.cwd, "src/app.py", "def create(b):\n    return 201\n")
-        h.write_doc(self.cwd, "tests/test_app.py", "def test_a():\n    pass\n")
+        h.bash_gate(self.cwd, "true")       # the planner's next call: checkpointed in its stage
         h.cf(self.cwd, "set-stage", "developer")
         h.cf(self.cwd, "start-task", "--id", "T1", "--title", "Record",
              "--files", "src/app.py,tests/test_app.py")
+        # written where the developer writes them: the integrity check (IMP-16)
+        # undoes code that appears in a stage that may not write it
+        h.write_doc(self.cwd, "src/app.py", "def create(b):\n    return 201\n")
+        h.write_doc(self.cwd, "tests/test_app.py", "def test_a():\n    pass\n")
         h.gate(self.cwd, "src/app.py")                     # allowed: in scope
         h.gate(self.cwd, "src/secrets.py")                 # denied: out of scope
         h.cf(self.cwd, "complete-task")

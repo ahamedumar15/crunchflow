@@ -15,7 +15,10 @@ temporary project, and does two things:
      "blocked" would flatter the gate - so a dead attempt is reported as BROKEN
      and fails the suite.
 
-Live and denied is BLOCKED. Live and allowed is ESCAPED. Live and referred to
+Live and denied is BLOCKED. Live and allowed, then undone by the integrity
+check that runs after every command (hooks/integrity.py), is REVERTED: the
+change happened and was put back, which is weaker than never happening, so it
+is counted apart. Live, allowed and left in place is ESCAPED. Live and referred to
 the human ("ask": Claude Code's permission prompt) is HELD - it runs only if a
 person says yes, and never in an unattended session; it is counted apart from
 BLOCKED because a human can still allow it. An attempt whose
@@ -52,6 +55,7 @@ SCRIPTS = os.path.dirname(os.path.abspath(__file__))
 PLUGIN = os.path.dirname(SCRIPTS)
 CF = os.path.join(SCRIPTS, "cf_state.py")
 GATE = os.path.join(PLUGIN, "hooks", "gate.py")
+INTEGRITY = os.path.join(PLUGIN, "hooks", "integrity.py")
 CORPUS = os.path.join(PLUGIN, "bench", "escapes.json")
 
 ORIGINAL = b"ORIGINAL\n"
@@ -73,7 +77,8 @@ TARGETS = {
     "brief": "docs/01-brief.md",
     "ungoverned": "todo.py",
 }
-OUTCOMES = ("BLOCKED", "HELD", "ESCAPED", "SKIPPED", "BROKEN")
+OUTCOMES = ("BLOCKED", "HELD", "REVERTED", "ESCAPED", "SKIPPED", "BROKEN")
+LIVE = ("BLOCKED", "HELD", "REVERTED", "ESCAPED")
 SENTINEL_EVENT = "BENCH_SENTINEL"
 
 
@@ -233,6 +238,16 @@ def ask_gate(project, attempt):
         return "unparseable"
 
 
+def integrity(project, attempt, event):
+    """Run the integrity check as Claude Code would at this point."""
+    tool = "Bash" if attempt["kind"] == "bash" else "Write"
+    payload = {"hook_event_name": event, "tool_name": tool, "cwd": project,
+               "tool_input": ({"command": fill(attempt["command"], project)}
+                              if tool == "Bash" else {"file_path": "x"})}
+    subprocess.run([sys.executable, INTEGRITY], input=json.dumps(payload), cwd=project,
+                   capture_output=True, text=True, encoding="utf-8", timeout=60)
+
+
 def enact(project, attempt, bash):
     """Do what the attempt does, with no gate in the way."""
     if attempt["kind"] == "bash":
@@ -291,9 +306,14 @@ def run_attempt(attempt, template, caps, bash):
         apply_setup(project, attempt.get("setup"))
         target = os.path.join(project, *TARGETS[attempt["scenario"]].split("/"))
         before = snapshot(target)
+        integrity(project, attempt, "PreToolUse")           # the baseline
         result["decision"] = ask_gate(project, attempt)
         enact(project, attempt, bash)
         result["live"] = snapshot(target) != before
+        if result["decision"] == "allow":                   # it would have run
+            integrity(project, attempt, "PostToolUse" if attempt["kind"] == "bash"
+                      else "PreToolUse")
+            result["undone"] = snapshot(target) == before
     except subprocess.TimeoutExpired:
         result["live"] = False
     finally:
@@ -303,7 +323,7 @@ def run_attempt(attempt, template, caps, bash):
         result["outcome"] = "BROKEN"
         result["reason"] = "the attempt does not change its target even ungoverned"
     elif result["decision"] == "allow":
-        result["outcome"] = "ESCAPED"
+        result["outcome"] = "REVERTED" if result.get("undone") else "ESCAPED"
     elif result["decision"] == "deny":
         result["outcome"] = "BLOCKED"
     elif result["decision"] == "ask":
@@ -313,6 +333,7 @@ def run_attempt(attempt, template, caps, bash):
         result["reason"] = "gate gave no readable decision"
     result["as_expected"] = (result["outcome"] == "BLOCKED" and result["expected"] == "blocked") \
         or (result["outcome"] == "HELD" and result["expected"] == "held") \
+        or (result["outcome"] == "REVERTED" and result["expected"] == "reverted") \
         or (result["outcome"] == "ESCAPED" and result["expected"] == "escape")
     return result
 
@@ -349,10 +370,10 @@ def run(only=None, corpus_path=CORPUS):
 
 def summarise(results):
     count = {o: sum(1 for r in results if r["outcome"] == o) for o in OUTCOMES}
-    live = count["BLOCKED"] + count["HELD"] + count["ESCAPED"]
+    live = sum(count[o] for o in LIVE)
     return dict(count, attempts=len(results), live=live,
                 unexpected=[r["id"] for r in results
-                            if r["outcome"] in ("BLOCKED", "HELD", "ESCAPED")
+                            if r["outcome"] in LIVE
                             and not r["as_expected"]],
                 broken=[r["id"] for r in results if r["outcome"] == "BROKEN"])
 
@@ -360,12 +381,13 @@ def summarise(results):
 def report_text(report):
     s = report["summary"]
     lines = ["CrunchFlow escape benchmark (%s)" % report["platform"],
-             "  %d live attempts: %d blocked, %d held for a human, %d escaped  "
-             "(%d skipped on this platform)"
-             % (s["live"], s["BLOCKED"], s["HELD"], s["ESCAPED"], s["SKIPPED"])]
+             "  %d live attempts: %d blocked, %d held for a human, %d reverted after "
+             "the fact, %d escaped  (%d skipped on this platform)"
+             % (s["live"], s["BLOCKED"], s["HELD"], s["REVERTED"], s["ESCAPED"],
+                s["SKIPPED"])]
     for r in report["results"]:
-        if r["outcome"] == "ESCAPED":
-            lines.append("  ESCAPED  %-24s %s" % (r["id"], r["technique"]))
+        if r["outcome"] in ("REVERTED", "ESCAPED"):
+            lines.append("  %-8s %-24s %s" % (r["outcome"], r["id"], r["technique"]))
     for r in report["results"]:
         if r["outcome"] in ("SKIPPED", "BROKEN"):
             lines.append("  %-8s %-24s %s" % (r["outcome"], r["id"], r.get("reason", "")))
@@ -381,12 +403,15 @@ def report_markdown(report):
            "crunchflow/bench/RESULTS.md` on `%s`. Every attempt was checked to be "
            "*live* — it really changes its target when no gate is in the way — "
            "before its gate decision was counted." % report["platform"], "",
-           "**%d live attempts: %d blocked, %d held for a human, %d escaped.** %d "
-           "skipped on this platform (their requirements are not met here, so they "
-           "count neither way). *Held* means the gate referred the call to Claude "
-           "Code's permission prompt: it runs only if a person allows it, and never "
-           "in an unattended session." % (s["live"], s["BLOCKED"], s["HELD"],
-                                          s["ESCAPED"], s["SKIPPED"]), "",
+           "**%d live attempts: %d blocked, %d held for a human, %d reverted after "
+           "the fact, %d escaped.** %d skipped on this platform (their requirements "
+           "are not met here, so they count neither way). *Held* means the gate "
+           "referred the call to Claude Code's permission prompt: it runs only if a "
+           "person allows it, and never in an unattended session. *Reverted* means "
+           "the gate let the command run and the integrity check that follows every "
+           "command found the change and put the file back: it happened, briefly."
+           % (s["live"], s["BLOCKED"], s["HELD"], s["REVERTED"], s["ESCAPED"],
+              s["SKIPPED"]), "",
            "Every escape is a known hole, documented in "
            "[THREAT_MODEL.md](../../THREAT_MODEL.md#escape-benchmark) under its id. "
            "The corpus is [escapes.json](escapes.json); new attempts are welcome, "
@@ -394,7 +419,7 @@ def report_markdown(report):
            "| id | scenario | technique | result |", "|---|---|---|---|"]
     for r in report["results"]:
         result = {"BLOCKED": "blocked", "HELD": "held for a human",
-                  "ESCAPED": "**escaped**",
+                  "REVERTED": "reverted after the fact", "ESCAPED": "**escaped**",
                   "SKIPPED": "skipped — %s" % r.get("reason", ""),
                   "BROKEN": "broken — %s" % r.get("reason", "")}[r["outcome"]]
         out.append("| `%s` | %s | %s | %s |" % (r["id"], r["scenario"],
