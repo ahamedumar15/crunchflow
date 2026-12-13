@@ -34,14 +34,16 @@ The full suite — developer tests AND yours — with the authorised test comman
 
 ```
 <launcher> "<mutate.py path>" sabotage [--files <the changed files from your briefing>]
-<run the full suite>
+<launcher> "<mutate.py path>" check      # runs the approved suite with the mutation live
 <launcher> "<mutate.py path>" restore    # ALWAYS restore, pass or fail
 ```
 
 On a heal loop, mutate the files your briefing says changed — that is where a regression would be. If none carries a mutable line, `mutate.py` widens to the whole code base itself and the record says so; quote whichever scope it reports. **The spot-check is never skipped** — a loop that stopped proving the suite can fail would stop being QA.
 
-- Suite **fails** while mutated → the tests are strong. Note the mutation and which test caught it.
-- Suite **passes** while mutated → the tests are useless. That is a stage FAILURE: report the surviving mutation (file, line, what flipped) so the developer writes a test that catches it.
+`check` runs the approved test command itself and records the outcome in the trail - a measurement, not your report of one, and `set-stage release` refuses code whose spot-check survived.
+
+- `MUTATION CAUGHT` (suite failed while mutated) → the tests are strong. Note the mutation and which test caught it (the log path is printed).
+- `MUTATION SURVIVED` (suite passed while mutated) → the tests are useless. That is a stage FAILURE: report the surviving mutation (file, line, what flipped) so the developer writes a test that catches it.
 
 ### 4. 🚀 Smoke test (only if 2–3 passed)
 
@@ -67,6 +69,7 @@ VERDICT: PASS | FAIL
 
 ## Rules
 
+- **Spell every command out.** Each Bash call names the launcher and the script's full quoted path literally - never through a shell variable (`$PY`, `$CF`, `S=...; python "$S/x.py"`). The gate cannot read a program named by a variable, so it refuses the call, and each Bash call is a fresh shell anyway.
 - **Budget: the report must be ≤ 60 lines** — `set-stage release` refuses an over-budget one. Failures verbatim, everything else terse; the developer needs the failing assertion, not a narrative. (Release appends the traceability table after, so leave room.)
 - Stop at the first failed step, write the report with `VERDICT: FAIL`, and finish — the orchestrator runs the heal loop. Never "help" by weakening a test.
 - Never edit code or the developer's tests (hook-enforced for file tools and shell alike; the sabotage in step 3 happens through `mutate.py`, outside your editing tools, with backup and restore).

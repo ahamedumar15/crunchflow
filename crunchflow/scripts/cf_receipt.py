@@ -10,7 +10,9 @@ records
   * the governed layout and every scope the run was held to - each task's
     allowed files, or a session's scope - with the grants that widened them,
   * what the gate did (denials, escape hatches, forced stages, gate errors),
-  * QA's verdict, labelled as QA's own report and never as a measurement,
+  * QA's verdict, labelled as QA's own report - and beside it, when the
+    plugin ran the approved tests itself (cf_verify.py, IMP-3), the measured
+    evidence: exit codes, mutation outcomes, and each log's sha256,
   * the audit trail's hash-chain head and entry count at the moment of issue.
 
 **Binding, both ways.** The receipt commits to the trail: the trail must go on
@@ -112,6 +114,32 @@ def _qa_verdict(state, entries, cwd):
     return {"verdict": None, "detail": None, "source": "not recorded"}
 
 
+def _evidence(state, cwd):
+    """The measured runs (IMP-3), each with its log's sha256 - checked later."""
+    store = state.get("evidence") or {}
+    runs = list(store.get("test_runs") or [])
+    checks = list(store.get("mutation_checks") or [])
+    if not runs and not checks:
+        return None
+    current = common.code_fingerprint(state.get("config") or None, cwd)
+    keep = ("log", "log_sha256", "exit_code", "timed_out", "counts", "code_fingerprint",
+            "executed_command", "at")
+    latest = dict((k, runs[-1].get(k)) for k in keep) if runs else None
+    mutation = None
+    for check in reversed(checks):
+        if check.get("code_fingerprint") == current:
+            mutation = dict((k, check.get(k)) for k in keep + (
+                "outcome", "file", "line", "mutation"))
+            break
+    return {
+        "latest_test_run": latest,
+        "measured_on_current_code": bool(latest and latest["code_fingerprint"] == current),
+        "mutation_check": mutation,
+        "logs": [{"log": e.get("log"), "sha256": e.get("log_sha256")}
+                 for e in runs + checks],
+    }
+
+
 def build(state, cwd=None, issued_at=None):
     """The receipt for the run in `state`, as it stands on disk right now."""
     trail = common.audit_path(cwd)
@@ -174,6 +202,12 @@ def build(state, cwd=None, issued_at=None):
         ]
         receipt["qa"] = dict(_qa_verdict(state, entries, cwd),
                              heal_loops=state.get("qa_loops", 0))
+        evidence = _evidence(state, cwd)
+        if evidence:
+            receipt["evidence"] = evidence
+            run = evidence["latest_test_run"]
+            receipt["qa"]["measured"] = bool(
+                run and evidence["measured_on_current_code"] and run["exit_code"] == 0)
     return receipt
 
 
@@ -279,10 +313,40 @@ def verify(receipt_file, trail_file, cwd=None):
     if rec_trail.get("legacy"):
         notes.append("%d trail entries predate chaining and are not covered"
                      % rec_trail["legacy"])
+    # 5. Every evidence log is still the bytes that were measured (IMP-3).
+    evidence = receipt.get("evidence") or {}
+    base = cwd or os.path.dirname(os.path.dirname(os.path.abspath(receipt_file)))
+    for item in evidence.get("logs") or []:
+        path = os.path.join(base, *(item.get("log") or "").split("/"))
+        try:
+            with open(path, "rb") as f:
+                actual = hashlib.sha256(f.read()).hexdigest()
+        except OSError:
+            problems.append("evidence log %s is missing" % item.get("log"))
+            continue
+        if actual != item.get("sha256"):
+            problems.append("evidence log %s no longer matches its recorded sha256 - "
+                            "it was edited after the run" % item.get("log"))
+
     qa = receipt.get("qa") or {}
     if receipt.get("kind") == "pipeline":
-        notes.append("QA verdict: %s (source: %s - reported, not measured)"
-                     % (qa.get("verdict") or "none", qa.get("source")))
+        run = evidence.get("latest_test_run")
+        if qa.get("measured"):
+            shown = run.get("counts") or {}
+            notes.append("QA verdict: %s (source: %s) - MEASURED: the approved tests "
+                         "were run by the plugin and passed (exit 0%s), log %s"
+                         % (qa.get("verdict") or "none", qa.get("source"),
+                            ", %d test(s)" % shown["tests"] if shown else "", run["log"]))
+        else:
+            notes.append("QA verdict: %s (source: %s - reported, not measured%s)"
+                         % (qa.get("verdict") or "none", qa.get("source"),
+                            "; the latest measured run did not pass on this code"
+                            if run else ""))
+        check = evidence.get("mutation_check")
+        if check:
+            notes.append("mutation spot-check: %s (%s line %s: %s), measured"
+                         % (check.get("outcome"), check.get("file"), check.get("line"),
+                            check.get("mutation")))
     scope = receipt.get("scope") or {}
     if scope.get("unrestricted"):
         notes.append("session scope was unrestricted - nothing was held to a scope")

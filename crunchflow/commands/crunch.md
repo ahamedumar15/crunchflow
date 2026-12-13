@@ -11,6 +11,7 @@ Setup facts:
 - Plugin root: `${CLAUDE_PLUGIN_ROOT}`
 - **Python launcher (`PY`)** — resolve ONCE: the first of `python`, `python3`, `py -3` that runs (`PY --version` succeeds). On Windows the first two may be a dead Store shim, so fall through to `py -3`.
 - `CF = PY "${CLAUDE_PLUGIN_ROOT}/scripts/cf_state.py"` — the ONLY way state is written.
+- `PY`, `CF`, `LINT`, `BRIEF` and `HANDOFF` are names in this text, not shell variables. **Spell every command out.** Each Bash call names the launcher and the script's full quoted path literally - never through a shell variable (`$PY`, `$CF`, `S=...; python "$S/x.py"`). The gate cannot read a program named by a variable, so it refuses the call, and each Bash call is a fresh shell anyway.
 - `LINT = PY "${CLAUDE_PLUGIN_ROOT}/scripts/cf_lint.py"` — measures six of the ten SPEC SCORE points.
 - `BRIEF = PY "${CLAUDE_PLUGIN_ROOT}/scripts/cf_brief.py"` — assembles an agent's input. In Phase 1 that is the architects' requirement slice.
 - `HANDOFF = PY "${CLAUDE_PLUGIN_ROOT}/scripts/cf_handoff.py"` — **parses every agent reply.** Pipe the agent's final message into `HANDOFF parse <role>` and act on the fields it returns. Do not read around a reply and infer what it meant; if it exits non-zero a required field is missing, so re-spawn that agent once with `HANDOFF schema <role>` in the prompt.

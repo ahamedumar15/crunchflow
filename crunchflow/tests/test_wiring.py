@@ -209,6 +209,31 @@ class ContextDisciplineTest(unittest.TestCase):
         self.assertTrue(os.path.exists(
             os.path.join(ROOT, "scripts", "cf_brief.py")))
 
+    def test_commands_and_executing_agents_spell_every_command_out(self):
+        """Every real run lost a turn to `$PY ...` or `python "$S/x.py"`: the gate
+        refuses a program it cannot read, and the shorthand invited it."""
+        for parts in (("commands", "crunch.md"), ("commands", "crunch-approve.md"),
+                      ("agents", "developer.md"), ("agents", "qa.md"),
+                      ("agents", "release.md")):
+            with self.subTest("/".join(parts)):
+                self.assertIn("never through a shell variable", text_of(*parts))
+
+    def test_the_developer_is_told_to_make_output_utf8(self):
+        """3 of 4 real runs crashed on non-ASCII output on a cp1252 console."""
+        self.assertIn('reconfigure(encoding="utf-8")', text_of("agents", "developer.md"))
+
+    def test_the_orchestrator_measures_qa_before_release(self):
+        """IMP-3: a PASS is measured by the plugin before it is believed."""
+        text = text_of("commands", "crunch-approve.md")
+        self.assertIn("scripts/cf_verify.py", text)
+        self.assertIn("`VERIFY run`", text)
+        self.assertIn("QA's PASS does not stand", text)
+
+    def test_qa_measures_its_mutation_spot_check(self):
+        qa = text_of("agents", "qa.md")
+        self.assertIn('"<mutate.py path>" check', qa)
+        self.assertNotIn("<run the full suite>", qa)
+
     def test_qa_is_told_to_record_what_it_authored(self):
         """Without the record, every heal loop re-authors from scratch and the
         differential mode never engages."""

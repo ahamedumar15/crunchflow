@@ -55,6 +55,7 @@ import datetime
 import glob
 import json
 import os
+import re
 import sys
 import time
 
@@ -712,6 +713,13 @@ def cmd_set_stage(args):
         problem = check_precondition(args.stage)
         if problem:
             sys.exit("cf_state: " + problem)
+        if args.stage == "release":
+            # IMP-3: QA's PASS is a report. Release needs the approved tests run
+            # by the plugin itself, passing, on the code as it is now.
+            import cf_verify
+            problem = cf_verify.release_problem(state)
+            if problem:
+                sys.exit("cf_state: stage 'release' needs measured evidence: %s." % problem)
     state["stage"] = args.stage
     audit(state, "orchestrator", "STAGE_FORCED" if args.force else "STAGE",
           "%s -> %s" % (prev, args.stage))
@@ -1074,11 +1082,22 @@ def cmd_qa_record(args):
     next loop.
     """
     state = require_pipeline()
-    criteria = sorted(set(
-        piece.strip() for piece in (args.acs or "").split(",") if piece.strip()))
+    # Commas, spaces or semicolons: QA writes the list however it writes it.
+    # A token that is not an AC the approved spec declares is refused whole,
+    # so a stray word never lands in the record as a "covered criterion".
+    pieces = [p for p in re.split(r"[\s,;]+", args.acs or "") if p]
+    spec = common.read_text(spec_doc())
+    declared = {"AC-%d.%d" % key for key in common.ac_entries(spec)}
+    unknown = [p for p in pieces if p not in declared]
+    if unknown or not pieces:
+        sys.exit("cf_state: qa-record: %s. Give the AC IDs your tests cover, as the "
+                 "spec writes them (AC-1.2), separated by commas or spaces."
+                 % ("not acceptance criteria in the approved spec: %s"
+                    % ", ".join(unknown) if unknown else "no AC IDs given"))
+    criteria = sorted(set(pieces))
     files = sorted(set(
-        piece.strip().replace("\\", "/") for piece in (args.files or "").split(",")
-        if piece.strip()))
+        piece.strip().replace("\\", "/")
+        for piece in re.split(r"[,;\n]+", args.files or "") if piece.strip()))
     record = {
         "spec_sha256": state.get("spec_sha256"),
         "acceptance_criteria": criteria,
@@ -1501,7 +1520,7 @@ def main():
                        help="record the ACs QA authored tests for, and snapshot "
                             "code shas so the next loop can mutate what changed")
     s.add_argument("--acs", required=True,
-                   help="comma-separated AC IDs the QA tests now cover")
+                   help="the AC IDs the QA tests now cover (commas or spaces)")
     s.add_argument("--files", help="comma-separated QA test files written")
     s.set_defaults(fn=cmd_qa_record)
 

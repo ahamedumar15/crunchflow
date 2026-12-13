@@ -95,6 +95,7 @@ model only gets to hear the answer.
 | A spec cannot move the build outside the governed roots | `approve` refuses a boot/test command that runs not-yet-built source in a directory outside every root, or collects tests outside them; `cf_lint` reports it as `LAYOUT` and notes a bare unbuilt name (W9) | `test_approve_refuses_a_spec_that_runs_code_outside_the_roots` |
 | A task cannot scope source files the gate does not govern | `set-stage developer`, `start-task` and `request-file` refuse source outside every root (W9) | `test_start_task_refuses_source_outside_the_roots` |
 | No source code is written outside the governed roots during a run | `gate.py` rule 2c, write tools and shell alike; manifests, docs and generated pages stay writable (W9b) | `test_source_outside_the_roots_is_denied_during_the_build` |
+| Release needs the approved tests passing, measured by the plugin, on the code as it is now | `set-stage release` refuses unless the latest `cf_verify.py run` passed, its log still hashes to the recorded sha256, the code and test roots fingerprint the same as when it ran, and no `mutate.py check` on this code SURVIVED (IMP-3) | `tests/test_verify.py` |
 | A change a program makes from inside its own process is judged and undone | `hooks/integrity.py` after every shell command (PostToolUse and PostToolUseFailure), before every tool call and at Stop/SubagentStop: each change to a source file or pipeline document since the last checkpoint is judged by `gate.evaluate`; a refused one is restored or quarantined and recorded as BLOCKED (IMP-16) | `tests/test_integrity.py` |
 | A `cd dir && <write>` is judged where the write lands, and only there | `gate.py` `_chain_start` - the provable `&&` case; any doubt keeps every reading (W9b) | `test_a_cd_and_chain_writes_inside_the_root`, `test_a_cd_that_may_not_have_happened_keeps_the_root_reading` |
 
@@ -139,7 +140,7 @@ parser missed, a change it leaves in a protected file is found after the
 command and undone. Real containment needs an OS-level boundary, which is
 future work.
 
-**1b. The trail and receipt are tamper-evident, not signed.** Each audit entry chains to the one before it, and the run receipt (`.crunchflow/receipt.json`, issued by `end` and `govern-end`) and the trail commit to each other. That makes *partial* tampering inconsistent. It does not stop a party who can write `.crunchflow/` regenerating a trail and a receipt that agree — the gate's rule 0 stops an agent doing that, not a person. The CI check (`action.yml`) runs where the session cannot reach, against a diff the runner computes — but it reads the receipt and trail the pull request itself commits, so a person who regenerates both consistently still passes it; review of `.crunchflow/` changes and branch protection are what stop that. A receipt held somewhere the rewriter cannot reach (one already merged into the base branch, say) pins the history up to its issue; signing is future work. Pinned by `test_a_consistent_regeneration_is_the_stated_limit`. And the receipt's QA verdict is QA's own report, labelled as such — the receipt records it; it does not re-run the tests.
+**1b. The trail and receipt are tamper-evident, not signed.** Each audit entry chains to the one before it, and the run receipt (`.crunchflow/receipt.json`, issued by `end` and `govern-end`) and the trail commit to each other. That makes *partial* tampering inconsistent. It does not stop a party who can write `.crunchflow/` regenerating a trail and a receipt that agree — the gate's rule 0 stops an agent doing that, not a person. The CI check (`action.yml`) runs where the session cannot reach, against a diff the runner computes — but it reads the receipt and trail the pull request itself commits, so a person who regenerates both consistently still passes it; review of `.crunchflow/` changes and branch protection are what stop that. A receipt held somewhere the rewriter cannot reach (one already merged into the base branch, say) pins the history up to its issue; signing is future work. Pinned by `test_a_consistent_regeneration_is_the_stated_limit`. And the receipt's QA verdict is QA's own report, labelled as such. Beside it, since IMP-3, the receipt carries the plugin's own measurement: the latest `cf_verify.py run` and mutation check, each log's sha256, and `qa.measured` true only when the approved tests passed on the code as it was at issue; `verify-receipt` re-hashes every log, so an edited log fails it. The logs are evidence in the same sense as the trail: tamper-evident, not signed.
 
 **2. Command execution from a repository's spec — reduced, not eliminated.** QA
 boots the app to smoke-test it, so *something* in the working tree necessarily
@@ -257,6 +258,15 @@ one line `.crunchflow/mutation.json` records, while its backup matches the
 accepted bytes - a forged record is the same class as `qa-integrity-forge`.
 And it never blocks on its own failure: a crash is
 recorded as GATE_ERROR and the tool call goes ahead.
+
+**12. "Measured" means the approved tests passed - no more.** `cf_verify.py`
+runs the test command a human approved and records what it returned. It
+cannot tell whether those tests are any good: a suite of trivial tests passes
+too. The mutation check is the guard against that, and it flips one line;
+one caught mutant is evidence, not proof. The smoke test (booting the app) is
+still QA's report, not measured. The measurement runs as the same
+operating-system user as the agents, so it is as trustworthy as the machine
+it ran on, and its logs are tamper-evident, not signed.
 
 ## Escape benchmark
 

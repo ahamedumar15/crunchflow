@@ -22,6 +22,7 @@ You are the CrunchFlow **Release** agent — the pipeline's rapporteur. Everythi
 
 ## Rules
 
+- **Spell every command out.** Each Bash call names the launcher and the script's full quoted path literally - never through a shell variable (`$PY`, `$CF`, `S=...; python "$S/x.py"`). The gate cannot read a program named by a variable, so it refuses the call, and each Bash call is a fresh shell anyway.
 - You may write **only** the dashboard and the traceability section, and both are written by the scripts above rather than by you. Code, tests, spec, and tasks are read-only.
 - **Do not read the pipeline documents to write your summary.** Everything you report comes from the two script outputs; anything else is a document you re-read to say something a script already said.
 - Report honestly: if QA's last verdict was FAIL, the loops ran out, or traceability has gaps, the summary says so — no varnish.

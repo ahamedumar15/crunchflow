@@ -9,6 +9,8 @@ rule stays absolute.
   python mutate.py sabotage [--dir src] [--seed N]   # backup, flip 1 line
       (--dir defaults to the project's configured code roots, so it finds the
        code in a Java or Node layout as readily as in src/)
+  python mutate.py check [--timeout N]              # run the approved tests with the
+                                                     # mutation live: CAUGHT or SURVIVED
   python mutate.py restore                           # put the original back
   python mutate.py status                            # is a mutation live?
 
@@ -314,6 +316,39 @@ def cmd_sabotage(args):
     sys.exit("mutate: no mutable line found in any source file.")
 
 
+def cmd_check(args):
+    """Run the approved test command with the mutation live, and record it.
+
+    The suite failing is the good outcome: CAUGHT. Passing is SURVIVED, and
+    `set-stage release` refuses code whose latest spot-check survived (IMP-3).
+    The record is measured by the plugin, not reported by QA.
+    """
+    import cf_verify
+    if not os.path.exists(RECORD):
+        sys.exit("mutate: no live mutation - run 'mutate.py sabotage' first.")
+    with open(RECORD, "r", encoding="utf-8") as f:
+        record = json.load(f)
+    try:
+        evidence = cf_verify.measure("mutation", args.timeout, extra={
+            "file": record.get("file"), "line": record.get("line"),
+            "mutation": record.get("mutation")})
+    except cf_verify.CannotVerify as exc:
+        sys.exit("mutate: %s." % exc)
+    if evidence["timed_out"]:
+        outcome = "INCONCLUSIVE"
+    else:
+        outcome = "CAUGHT" if evidence["exit_code"] != 0 else "SURVIVED"
+    evidence["outcome"] = outcome
+    cf_verify.record(evidence, "MUTATION_CHECK", outcome)
+    print("MUTATION %s - %s line %s (%s); suite exit %s. Log: %s"
+          % (outcome, record.get("file"), record.get("line"), record.get("mutation"),
+             "timeout" if evidence["timed_out"] else evidence["exit_code"],
+             evidence["log"]))
+    print("Now restore: python mutate.py restore")
+    if outcome != "CAUGHT":
+        sys.exit(1)
+
+
 def cmd_restore(_args):
     if not os.path.exists(RECORD):
         sys.exit("mutate: no live mutation to restore.")
@@ -354,6 +389,10 @@ def main():
                         "mutates what changed); widens to all code if none of "
                         "them carry a mutable line, and the record says so")
     s.set_defaults(fn=cmd_sabotage)
+
+    s = sub.add_parser("check")
+    s.add_argument("--timeout", type=int, default=900)
+    s.set_defaults(fn=cmd_check)
 
     s = sub.add_parser("restore")
     s.set_defaults(fn=cmd_restore)

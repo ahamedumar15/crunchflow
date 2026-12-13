@@ -96,6 +96,25 @@ class DifferentialQaTest(unittest.TestCase):
         self.assertIn("sabotage` - full scope", text)
         self.assertNotIn("sabotage --files", text)
 
+    # --- recording what QA covered ------------------------------------------
+
+    def recorded(self):
+        return h.read_state(self.cwd)["qa"]["authored"]["acceptance_criteria"]
+
+    def test_any_separator_records_the_same_criteria(self):
+        for acs in ("AC-1.1,AC-2.1", "AC-1.1 AC-2.1", "AC-1.1, AC-2.1", "AC-1.1;AC-2.1"):
+            with self.subTest(acs):
+                self.record(acs)
+                self.assertEqual(self.recorded(), ["AC-1.1", "AC-2.1"])
+
+    def test_a_token_the_spec_does_not_declare_is_refused_whole(self):
+        r = h.cf(self.cwd, "qa-record", "--acs", "AC-1.1 covered AC-9.9",
+                 "--files", "tests/qa/test_contract.py", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("covered", r.stderr + r.stdout)
+        self.assertIn("AC-9.9", r.stderr + r.stdout)
+        self.assertNotIn("authored", h.read_state(self.cwd).get("qa") or {})
+
     # --- loop 2: only authoring is differential ------------------------------
 
     def test_loop_two_reuses_what_was_authored(self):

@@ -613,6 +613,48 @@ def load_config(cwd=None):
     return config
 
 
+FINGERPRINT_SKIP = {"__pycache__", ".pytest_cache", ".mypy_cache", "node_modules",
+                    ".venv", "venv"}
+
+
+def code_fingerprint(config=None, cwd=None, overrides=None):
+    """sha256 over every file under the code and test roots: (path, content sha).
+
+    What "the code" means when a measured test run is said to be newer than
+    the latest change to it (IMP-3). Content, not mtimes: a file touched and
+    put back is the same code. `overrides` maps a project-relative path to
+    the content sha to count for it instead - the pre-mutation bytes, while
+    mutate.py has one line flipped.
+    """
+    config = config or load_config(cwd)
+    base = cwd or os.getcwd()
+    roots = sorted(set(list(config.get("code_roots") or [])
+                       + list(config.get("test_roots") or [])
+                       + [config.get("qa_test_root") or ""]) - {""})
+    entries = {}
+    for root in roots:
+        top = os.path.join(base, *root.split("/"))
+        for here, dirs, files in os.walk(top):
+            dirs[:] = sorted(d for d in dirs if d not in FINGERPRINT_SKIP)
+            for name in files:
+                if name.endswith((".pyc", ".pyo")):
+                    continue
+                full = os.path.join(here, name)
+                rel = os.path.relpath(full, base).replace(os.sep, "/")
+                try:
+                    with open(full, "rb") as f:
+                        entries[rel] = hashlib.sha256(f.read()).hexdigest()
+                except OSError:
+                    continue
+    for rel, sha in (overrides or {}).items():
+        if rel in entries:
+            entries[rel] = sha
+    h = hashlib.sha256()
+    for rel in sorted(entries):
+        h.update(("%s\0%s\n" % (rel, entries[rel])).encode("utf-8"))
+    return h.hexdigest()
+
+
 def doc_paths(config=None):
     """{brief, spec, tasks, qa_report, designs} as project-relative paths."""
     config = config or DEFAULT_CONFIG

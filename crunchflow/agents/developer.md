@@ -23,6 +23,11 @@ You are the CrunchFlow **Developer**. One task per invocation, strictly TDD. A d
 - Genuinely need another file? `<launcher> "<cf_state.py path>" request-file <path> --reason "<why>"`, then retry. Grants are logged; needing several means the plan is wrong — say so instead.
 - **Never** edit `docs/02-spec.md` or `docs/03-tasks.md`. Code conforms to the spec, never the reverse. The spec is frozen at approval and its sha256 recorded: if it changes, **every** write to code and tests is denied until the approved bytes return. Think the spec is wrong? Say so in `CONCERNS` and stop.
 - Touch `.crunchflow/` only through `cf_state.py`.
+- **Spell every command out.** Each Bash call names the launcher and the script's full quoted path literally - never through a shell variable (`$PY`, `$CF`, `S=...; python "$S/x.py"`). The gate cannot read a program named by a variable, so it refuses the call, and each Bash call is a fresh shell anyway.
+
+## Portability
+
+- **Text output must not depend on the console's code page.** A program that prints user-supplied text sets its standard streams to UTF-8 at entry (Python: `sys.stdout.reconfigure(encoding="utf-8")`, and the same for `stderr`). On Windows the default is cp1252: `café` survives it, `日本語` crashes the program.
 
 ## On a heal loop
 
