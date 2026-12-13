@@ -320,7 +320,7 @@ def commands_table(state):
         return scroller(table([], [], "nothing authorised yet — the spec is "
                                       "not approved"))
     rows = []
-    for kind in ("boot", "test"):
+    for kind in ("boot", "test") + tuple(common.audit_keys(commands)):
         v = commands.get(kind)
         rows.append("<tr><th>%s</th><td>%s</td></tr>"
                     % (esc(kind), ("<code>%s</code>" % esc(v)) if v

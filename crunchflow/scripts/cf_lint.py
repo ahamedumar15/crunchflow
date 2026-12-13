@@ -30,6 +30,11 @@ say how it is measured - `Measured by: benchmark | automated scan | manual`.
 They are not FRs: the edge-case check does not apply to them, and a spec with
 no NFRs lints exactly as it always did.
 
+Security and privacy (IMP-11) likewise: when the brief says the product holds
+accounts, credentials or personal data (log in, password, email address,
+payments ...), the spec needs a `## Security & privacy` section with at least
+one acceptance criterion in it. A brief that says none of that lints as before.
+
 Layout is reported the same way, unscored but failing the run: every file the
 boot and test commands run, and every source file a task allows, must sit
 under a governed root. A plan that puts the code anywhere else is a plan the
@@ -135,6 +140,7 @@ def lint(cwd=None):
                 "judged_points": JUDGED_POINTS, "judged": [],
                 "traceability": {"status": "n/a", "detail": "no spec to trace"},
                 "nfr": {"status": "n/a", "detail": "no spec to read", "findings": []},
+                "security": {"status": "n/a", "detail": "no spec to read", "terms": []},
                 "layout": {"status": "n/a", "detail": "no spec to read", "findings": [],
                            "notes": []}}
 
@@ -215,8 +221,41 @@ def lint(cwd=None):
         "judged": [{"check": n, "name": name} for n, name in JUDGED_CHECKS],
         "traceability": traceability(requirements, acs, tasks_text, tasks_rel),
         "nfr": nfr(brief_text, spec_text),
+        "security": security(brief_text, spec_text),
         "layout": layout(commands, tasks_text, config, base),
     }
+
+
+def security(brief_text, spec_text):
+    """IMP-11: a product that holds accounts, credentials or personal data has
+    its security and privacy written down as criteria, not left to the stack."""
+    source = "brief"
+    terms = common.sensitive_terms(brief_text)
+    if brief_text is None:
+        terms, source = common.sensitive_terms(spec_text), "spec (no brief found)"
+    present, criteria = common.security_section(spec_text)
+    if not terms:
+        return {"status": "n/a", "terms": [], "criteria": criteria,
+                "detail": "the %s names no accounts, credentials or personal data"
+                          % source}
+    named = ", ".join(terms)
+    if not present:
+        return {"status": "fail", "terms": terms, "criteria": [],
+                "detail": "the %s mentions %s, but the spec has no `## Security & "
+                          "privacy` section" % (source, named)}
+    if not criteria:
+        odd = common.odd_criterion_ids(common.security_section_text(spec_text))
+        return {"status": "fail", "terms": terms, "criteria": [],
+                "detail": "the %s mentions %s, and the spec's Security & privacy "
+                          "section has no acceptance criterion (AC-n.m or AC-Nn.m)%s"
+                          % (source, named,
+                             "; %s %s not criterion IDs the pipeline reads - number "
+                             "them as criteria of the FR whose data they protect "
+                             "(AC-n.m)" % (", ".join(odd), "is" if len(odd) == 1
+                                           else "are") if odd else "")}
+    return {"status": "pass", "terms": terms, "criteria": criteria,
+            "detail": "the %s mentions %s; Security & privacy holds %d criteria (%s)"
+                      % (source, named, len(criteria), ", ".join(criteria))}
 
 
 def nfr(brief_text, spec_text):
@@ -291,6 +330,9 @@ def render(report):
     trace = report["traceability"]
     print("")
     print("TRACEABILITY: %s - %s" % (trace["status"].upper(), trace["detail"]))
+    secured = report.get("security") or {"status": "n/a"}
+    if secured["status"] != "n/a":
+        print("SECURITY: %s - %s" % (secured["status"].upper(), secured["detail"]))
     nfrs = report.get("nfr") or {"status": "n/a"}
     if nfrs["status"] != "n/a":
         print("NFR: %s - %s" % (nfrs["status"].upper(), nfrs["detail"]))
@@ -322,6 +364,8 @@ def main():
     if report["layout"]["status"] == "fail":
         return 1
     if report["nfr"]["status"] == "fail":
+        return 1
+    if report["security"]["status"] == "fail":
         return 1
     return 1 if report["traceability"]["status"] == "fail" else 0
 

@@ -2821,7 +2821,14 @@ def _targets(command, config, bases, depth, env):
             if argv0 in INLINE_CODE and any(XARG in a for a in args):
                 targets.append((Opaque("the program xargs builds"), argv0,
                                 frozenset(here)))
-            if argv0 in PYTHONS and body is not None and python_targets(
+            # When Python runs a script FILE, a heredoc is that script's input -
+            # a handoff, a list of names - not a program: parsing it as Python
+            # refused a release handoff for mentioning `cf_trace` (imp12-e2e).
+            # The script itself is read and judged above (run_script), and one
+            # that executes its stdin is refused there: exec() of computed text.
+            # With -m the module is NOT read, so its heredoc is still parsed.
+            if argv0 in PYTHONS and body is not None \
+                    and not _script_file(argv0, args) and python_targets(
                     _with_values(body, env) if body_expands else body, here,
                     argv0 + " <<heredoc", shell_text=body_expands):
                 pass

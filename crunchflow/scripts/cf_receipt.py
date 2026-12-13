@@ -119,7 +119,8 @@ def _evidence(state, cwd):
     store = state.get("evidence") or {}
     runs = list(store.get("test_runs") or [])
     checks = list(store.get("mutation_checks") or [])
-    if not runs and not checks:
+    audits = list(store.get("audit_runs") or [])
+    if not runs and not checks and not audits:
         return None
     current = common.code_fingerprint(state.get("config") or None, cwd)
     keep = ("log", "log_sha256", "exit_code", "timed_out", "counts", "code_fingerprint",
@@ -131,13 +132,21 @@ def _evidence(state, cwd):
             mutation = dict((k, check.get(k)) for k in keep + (
                 "outcome", "file", "line", "mutation"))
             break
-    return {
+    out = {
         "latest_test_run": latest,
         "measured_on_current_code": bool(latest and latest["code_fingerprint"] == current),
         "mutation_check": mutation,
         "logs": [{"log": e.get("log"), "sha256": e.get("log_sha256")}
-                 for e in runs + checks],
+                 for e in runs + checks + audits],
     }
+    if audits:                                   # IMP-11; absent when none was approved
+        last = {}
+        for evidence in audits:
+            last[evidence.get("command_key")] = evidence
+        out["audits"] = dict(
+            (key, dict((k, e.get(k)) for k in keep + ("command_key",)))
+            for key, e in sorted(last.items()))
+    return out
 
 
 def build(state, cwd=None, issued_at=None):
@@ -347,6 +356,10 @@ def verify(receipt_file, trail_file, cwd=None):
             notes.append("mutation spot-check: %s (%s line %s: %s), measured"
                          % (check.get("outcome"), check.get("file"), check.get("line"),
                             check.get("mutation")))
+    for key, audit in sorted(((receipt.get("evidence") or {}).get("audits") or {}).items()):
+        notes.append("%s: %s (exit %s), measured - log %s" % (
+            key, "PASS" if audit.get("exit_code") == 0 else "FAIL",
+            audit.get("exit_code"), audit.get("log")))
     scope = receipt.get("scope") or {}
     if scope.get("unrestricted"):
         notes.append("session scope was unrestricted - nothing was held to a scope")

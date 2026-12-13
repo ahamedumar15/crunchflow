@@ -400,6 +400,16 @@ RUN_HEADING_RE = re.compile(r"^#{1,6}\s*how\s+to\s+run\b", re.IGNORECASE)
 HEADING_RE = re.compile(r"^#{1,6}\s")
 CODE_SPAN_RE = re.compile(r"`([^`\n]+)`")
 BOOT_WORDS = ("boot", "run", "start", "serve", "launch")
+# IMP-11: `- Audit: <cmd>` (a dependency audit, a secret scan) is approved with
+# boot and test, keyed audit-1, audit-2, ... in the order the spec lists them.
+AUDIT_WORDS = ("audit", "scan")
+AUDIT_PREFIX = "audit-"
+
+
+def audit_keys(commands):
+    """The approved audit commands' keys, in order."""
+    return sorted((k for k in (commands or {}) if k.startswith(AUDIT_PREFIX)),
+                  key=lambda k: int(k[len(AUDIT_PREFIX):] or 0))
 
 
 SCRIPT_EXTS = (".py", ".sh", ".bash", ".js", ".mjs", ".cjs", ".ts", ".pl", ".rb",
@@ -481,6 +491,10 @@ def extract_run_commands(cwd=None, rel="docs/02-spec.md"):
             continue
         for span in CODE_SPAN_RE.findall(line):
             label = line[:line.index("`" + span)].lower()
+            if any(word in label for word in AUDIT_WORDS):
+                if span.strip() not in found.values():
+                    found["%s%d" % (AUDIT_PREFIX, len(audit_keys(found)) + 1)] = span.strip()
+                continue
             if "test" in label:
                 kind = "test"
             elif any(word in label for word in BOOT_WORDS):
@@ -1007,6 +1021,122 @@ def is_continuation(line):
 def fr_ids(text):
     """The set of FR numbers a document declares."""
     return set(fr_entries(text))
+
+
+# IMP-11: what in a brief means the product holds accounts, credentials or
+# personal data - and so needs a `## Security & privacy` section with criteria.
+SENSITIVE_RE = re.compile(
+    r"\buser\s+accounts?\b|(?<!into )(?<!on )\baccounts?\b(?!\s+of\b)|\blog\s?-?ins?\b|\blogs?\s+in\b|\bsign[\s-]?(?:in|up|on)s?\b"
+    r"|\bpass(?:word|phrase)s?\b|\bauthenticat\w*|\bauthori[sz]ation\b"
+    r"|\b(?:2fa|mfa|two[\s-]factor)\b"
+    r"|\bpersonal\s+(?:data|information|info|details|contacts?|records?)\b"
+    r"|\bpii\b|\be-?mails?(?:\s+address(?:es)?)?\b|\bphone(?:\s+numbers?)?\b"
+    r"|\bdates?\s+of\s+birth\b|\bbirthdays?\b"
+    r"|\bhome\s+address(?:es)?\b|\bpayments?\b|\bcredit\s+cards?\b|\bgdpr\b"
+    r"|\bhealth\s+(?:data|records?)\b|\bmedical\s+records?\b|\buser\s+profiles?\b"
+    r"|\bapi\s+keys?\b",
+    re.IGNORECASE)
+# A term its own sentence rules out ("Out of scope: accounts", "with no
+# account") is not a requirement. Wrapped lines are joined into the paragraph
+# or bullet they belong to first: Analysts wrap prose, and a negation on the
+# line above is still the same sentence.
+SENSITIVE_NEGATION_RE = re.compile(
+    r"\b(?:no|not|without|never|none|excluded?|out\s+of\s+scope|non-?goals?)\b",
+    re.IGNORECASE)
+NON_GOALS_HEADING_RE = re.compile(r"^#{1,6}\s*.*non[-\s]?goals?\b", re.IGNORECASE)
+SECURITY_HEADING_RE = re.compile(
+    r"^(#{1,6})\s*security\s*(?:&|and|/)\s*privacy\b", re.IGNORECASE)
+SENTENCE_END_RE = re.compile(r"[.;!?](?:\s|$)")
+
+
+def _paragraphs(text):
+    """(text, under_non_goals) for each paragraph or list item, wrapped lines joined."""
+    units, current, in_non_goals = [], [], False
+    for line in (text or "").splitlines():
+        stripped = line.strip()
+        heading = HEADING_RE.match(stripped)
+        if not stripped or heading or BULLET_RE.match(line):
+            if current:
+                units.append((" ".join(current), in_non_goals))
+                current = []
+            if heading:
+                in_non_goals = bool(NON_GOALS_HEADING_RE.match(stripped))
+                continue
+        if stripped:
+            current.append(stripped)
+    if current:
+        units.append((" ".join(current), in_non_goals))
+    return units
+
+
+def sensitive_terms(text):
+    """The terms in a brief that say the product holds accounts, credentials or
+    personal data - sorted, lower case. Nothing under a Non-goals heading
+    counts, and neither does a term after a negation in its own sentence."""
+    found = set()
+    for unit, in_non_goals in _paragraphs(text):
+        if in_non_goals:
+            continue
+        for match in SENSITIVE_RE.finditer(unit):
+            ends = [m.end() for m in SENTENCE_END_RE.finditer(unit, 0, match.start())]
+            sentence = unit[(ends[-1] if ends else 0):match.start()]
+            if SENSITIVE_NEGATION_RE.search(sentence):
+                continue
+            found.add(" ".join(match.group(0).lower().split()))
+    return sorted(found)
+
+
+# "AC-S1", "AC-SEC.2": IDs shaped like criteria that no parser here reads, so
+# nothing traces, briefs or tests them (imp11-e2e: the Judge invented AC-S1..5).
+ODD_AC_RE = re.compile(r"\bAC-(?!N?\d+\.\d+\b)[A-Za-z0-9][\w.-]*")
+
+
+def odd_criterion_ids(text):
+    """Criterion-like IDs that are neither AC-n.m nor AC-Nn.m, in order."""
+    found = []
+    for match in ODD_AC_RE.finditer(text or ""):
+        if match.group(0) not in found:
+            found.append(match.group(0).rstrip(".-"))
+    return found
+
+
+def security_section(text):
+    """(present, [criterion IDs]) for the spec's `## Security & privacy`
+    section - the AC-n.m and AC-Nn.m IDs written under it."""
+    present, level, ids = False, None, []
+    for line in (text or "").splitlines():
+        stripped = line.strip()
+        heading = HEADING_RE.match(stripped)
+        if level is not None and heading:
+            if len(stripped) - len(stripped.lstrip("#")) <= level:
+                break
+        match = SECURITY_HEADING_RE.match(stripped)
+        if match and level is None:
+            present, level = True, len(match.group(1))
+            continue
+        if level is not None:
+            for found in AC_RE.finditer(line):
+                ids.append("AC-%s.%s" % found.groups())
+            for found in NFR_AC_RE.finditer(line):
+                ids.append("AC-N%s.%s" % found.groups())
+    return present, sorted(set(ids), key=ids.index)
+
+
+def security_section_text(text):
+    """The lines under the spec's `## Security & privacy` heading."""
+    out, level = [], None
+    for line in (text or "").splitlines():
+        stripped = line.strip()
+        if level is not None and HEADING_RE.match(stripped) \
+                and len(stripped) - len(stripped.lstrip("#")) <= level:
+            break
+        match = SECURITY_HEADING_RE.match(stripped)
+        if match and level is None:
+            level = len(match.group(1))
+            continue
+        if level is not None:
+            out.append(line)
+    return "\n".join(out)
 
 
 def nfr_entries(text):

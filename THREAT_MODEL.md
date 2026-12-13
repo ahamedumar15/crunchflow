@@ -96,6 +96,7 @@ model only gets to hear the answer.
 | A task cannot scope source files the gate does not govern | `set-stage developer`, `start-task` and `request-file` refuse source outside every root (W9) | `test_start_task_refuses_source_outside_the_roots` |
 | No source code is written outside the governed roots during a run | `gate.py` rule 2c, write tools and shell alike; manifests, docs and generated pages stay writable (W9b) | `test_source_outside_the_roots_is_denied_during_the_build` |
 | Release needs the approved tests passing, measured by the plugin, on the code as it is now | `set-stage release` refuses unless the latest `cf_verify.py run` passed, its log still hashes to the recorded sha256, the code and test roots fingerprint the same as when it ran, and no `mutate.py check` on this code SURVIVED (IMP-3) | `tests/test_verify.py` |
+| Release needs every approved audit command passing on the code as it is now | `- Audit: <cmd>` lines are approved with boot and test; `cf_verify.py run` runs each, keeps its log and records AUDIT_RUN; `set-stage release` refuses unless the latest run of each passed, its log still hashes to the recorded sha256 and the code has not changed since; the receipt carries them (IMP-11) | `tests/test_security.py` |
 | A change a program makes from inside its own process is judged and undone | `hooks/integrity.py` after every shell command (PostToolUse and PostToolUseFailure), before every tool call and at Stop/SubagentStop: each change to a source file or pipeline document since the last checkpoint is judged by `gate.evaluate`; a refused one is restored or quarantined and recorded as BLOCKED (IMP-16) | `tests/test_integrity.py` |
 | During the developer stage, only the developer agent writes code and tests | `gate.py` rule 4b: the call must carry `agent_type` `crunchflow:crunchflow-developer` **and** an `agent_id` (a subagent); the main session, any other subagent, a project agent with the bare name and a `claude --agent` session are refused. The integrity check applies it to what a shell command changed (IMP-12, W7) - see "Who is acting" | `tests/test_agent_identity.py` |
 | During the QA stage, only the QA agent writes QA's own tests and the QA report | `gate.py` rule 6b and rule 2b, the same identity test for `crunchflow:crunchflow-qa` (IMP-12) | `test_nobody_else_writes_qa_s_tests`, `test_nobody_else_writes_qa_s_verdict` |
@@ -311,6 +312,16 @@ command, whose changes it can attribute; a background job still running after
 that command, or anything found at the checkpoint before a call, is judged by
 every other rule but not by who made it. Another installed plugin named
 `crunchflow` would own the same namespace - installing plugins is a human act.
+
+**15. The security section is required by vocabulary, and checked for shape.**
+`cf_lint.py` asks for a `## Security & privacy` section when the brief uses
+words that mean accounts, credentials or personal data (log in, password,
+email address, payments ...), outside its Non-goals and not negated in their
+own sentence. A brief that describes such a product in other words is not
+asked; one that mentions them in passing is. The lint checks that the section
+holds criteria, not that they are the right ones - that is the Judge's and
+the human's call at the gate. An audit command is only as good as the tool it
+runs, and runs as the same user as the agents.
 
 ## Escape benchmark
 

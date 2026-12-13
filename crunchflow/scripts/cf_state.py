@@ -823,13 +823,15 @@ def cmd_approve(_args):
             "failed_checks": failed,
             "traceability": report["traceability"]["status"],
             "nfr": (report.get("nfr") or {}).get("status", "n/a"),
+            "security": (report.get("security") or {}).get("status", "n/a"),
             "at": now(),
         }
         audit(state, "harness", "SPEC_LINT",
               "%d/%d measured checks passed%s"
               % (report["measured_score"], report["measured_max"],
                  "; failed: " + ", ".join(failed) if failed else "")
-              + ("; NFR: fail" if state["spec_lint"]["nfr"] == "fail" else ""))
+              + ("; NFR: fail" if state["spec_lint"]["nfr"] == "fail" else "")
+              + ("; SECURITY: fail" if state["spec_lint"]["security"] == "fail" else ""))
     audit(state, "human", "SPEC_APPROVED", "%s sha256=%s" % (spec, digest))
     audit(state, "human", "APPROVED_COMMANDS",
           "; ".join("%s=%s" % (k, v) for k, v in sorted(commands.items())))
@@ -856,6 +858,9 @@ def cmd_approve(_args):
         else:
             print("  %-6s none named in the spec - QA must report that it could not %s"
                   % (kind + ":", "boot the app" if kind == "boot" else "run the tests"))
+    for kind in common.audit_keys(commands):
+        print("  %-8s %s   (run and recorded by cf_verify.py; release needs it to pass)"
+              % (kind + ":", commands[kind]))
 
 
 def cmd_verify_spec(_args):
@@ -925,6 +930,8 @@ def cmd_commands(args):
         return
     for kind in ("boot", "test"):
         print("%-6s %s" % (kind + ":", commands.get(kind) or "(none authorised)"))
+    for kind in common.audit_keys(commands):
+        print("%-8s %s" % (kind + ":", commands[kind]))
 
 
 def cmd_start_task(args):

@@ -155,6 +155,12 @@ method; it is not a SPEC SCORE point, and a spec without NFRs lints exactly as
 before. NFR criteria are not yet traced to tasks and tests the way FR criteria
 are - they are measured by the method they name.
 
+When the brief describes accounts, credentials or personal data, the spec also
+needs a `## Security & privacy` section with acceptance criteria, or the lint
+fails. Any `- Audit: <cmd>` under How to run (a dependency audit, a secret
+scan) is approved with boot and test; `cf_verify.py run` runs and records it,
+and release needs it to pass.
+
 ## Watch it live
 
 The Release stage writes `storyboard.html` — the run as a single vertical build

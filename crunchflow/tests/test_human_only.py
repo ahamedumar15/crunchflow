@@ -189,6 +189,27 @@ class TheRoutesRoundThePromptAreDenied(AtTheGate):
             with self.subTest(command):
                 self.assertEqual(h.decision(self.bash(command)), "deny")
 
+    def test_a_heredoc_given_to_a_script_is_its_input_not_a_program(self):
+        """imp12-e2e: the orchestrator fed the Release handoff to cf_handoff.py
+        in a heredoc; it mentioned cf_trace, and the gate parsed the DATA as
+        Python and refused it. The script runs; the heredoc is what it reads."""
+        handoff = os.path.join(SCRIPTS, "cf_handoff.py").replace("\\", "/")
+        command = ('python "%s" parse release <<\'EOF\'\nSTATUS: done\n'
+                   'TASKS_DONE: 3/3 (cf_trace warning: T1 and T2 share a scope)\n'
+                   'EOF' % handoff)
+        self.assertEqual(h.decision(self.bash(command)), "allow")
+
+    def test_a_heredoc_that_is_the_program_is_still_judged(self):
+        h.write_doc(self.cwd, "runner.py", "import sys\nexec(sys.stdin.read())\n")
+        for command in ("python <<'EOF'\nimport cf_trace\nEOF",
+                        "python - <<'EOF'\nimport cf_state\nEOF",
+                        # -m: the module is not read, so its heredoc still is
+                        "python -m runner <<'EOF'\nimport cf_state\nEOF",
+                        # a script that executes its stdin is refused as the script
+                        "python runner.py <<'EOF'\nimport cf_state\nEOF"):
+            with self.subTest(command):
+                self.assertEqual(h.decision(self.bash(command)), "deny")
+
     def test_python_that_loads_from_the_plugin_directory_is_denied(self):
         root = os.path.dirname(SCRIPTS)
         result = self.bash('python -c "exec(open(\'%s/hooks/gate.py\').read())"' % root)

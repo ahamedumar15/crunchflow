@@ -261,6 +261,16 @@ class ContextDisciplineTest(unittest.TestCase):
         self.assertIn("The gate knows who is calling", text)
         self.assertIn("never a general-purpose agent", text)
 
+    def test_security_is_written_by_the_judge_and_audits_are_reported(self):
+        """IMP-11: the Judge writes the section and may name audits; a SECURITY
+        FAIL goes back to the Judge; an AUDIT FAIL goes to the human."""
+        judge = text_of("agents", "judge.md")
+        self.assertIn("## Security & privacy", judge)
+        self.assertIn("- Audit: <cmd>", judge)
+        self.assertIn("or `SECURITY` is FAIL", text_of("commands", "crunch.md"))
+        self.assertIn("an `AUDIT <key>: FAIL` is not a developer task",
+                      text_of("commands", "crunch-approve.md"))
+
     def test_qa_measures_its_mutation_spot_check(self):
         qa = text_of("agents", "qa.md")
         self.assertIn('"<mutate.py path>" check', qa)

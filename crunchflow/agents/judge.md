@@ -30,8 +30,15 @@ Base design: <lens> — merged with: <what you grafted, from which lens>
 ## Data model
 ## Interface           (every endpoint/command: input, output, error cases)
 ## How to run          (label each: `- Boot: <cmd>` and `- Tests: <cmd>`, in backticks;
+                      optionally `- Audit: <cmd>` for a dependency audit or secret scan
+                      the build can run with what the stack has - release needs it to pass;
                       every file they run lives under the code/test roots in your prompt)
 ## Acceptance criteria (AC-n.m mapped to every FR-n, edge cases included)
+## Security & privacy (required when the brief has accounts, log-in, passwords, payments or
+                      personal data such as phone numbers or emails: how they are
+                      protected, as ACs numbered under the FR whose data they protect -
+                      `AC-1.4: a password is stored only as a salted hash`. Only AC-n.m
+                      and AC-Nn.m are read; an invented scheme like AC-S1 is not)
 ## Non-functional criteria (only if the brief has NFR-n: AC-Nn.m for each, every one
                       ending `Measured by: benchmark | automated scan | manual` and how)
 ## Scoring notes       (one line per candidate design)
