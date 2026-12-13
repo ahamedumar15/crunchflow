@@ -29,7 +29,8 @@ Base design: <lens> — merged with: <what you grafted, from which lens>
 ## Components
 ## Data model
 ## Interface           (every endpoint/command: input, output, error cases)
-## How to run          (label each: `- Boot: <cmd>` and `- Tests: <cmd>`, in backticks)
+## How to run          (label each: `- Boot: <cmd>` and `- Tests: <cmd>`, in backticks;
+                      every file they run lives under the code/test roots in your prompt)
 ## Acceptance criteria (AC-n.m mapped to every FR-n, edge cases included)
 ## Scoring notes       (one line per candidate design)
 ```

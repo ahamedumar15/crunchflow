@@ -92,6 +92,8 @@ model only gets to hear the answer.
 | The brief and designs freeze at approval | rule 2b | `test_the_brief_and_designs_freeze_at_approval` |
 | Only the Planner writes the task list | rule 2b, `planner` stage only | `test_the_task_list_is_written_only_by_the_planner` |
 | Only QA writes the QA report | rule 2b, `qa` stage only (`cf_trace.py --write` adds Traceability in release from inside its own process) | `test_only_qa_writes_the_qa_report` |
+| A spec cannot move the build outside the governed roots | `approve` refuses a boot/test command that runs not-yet-built source in a directory outside every root, or collects tests outside them; `cf_lint` reports it as `LAYOUT` and notes a bare unbuilt name (W9) | `test_approve_refuses_a_spec_that_runs_code_outside_the_roots` |
+| A task cannot scope source files the gate does not govern | `set-stage developer`, `start-task` and `request-file` refuse source outside every root (W9) | `test_start_task_refuses_source_outside_the_roots` |
 
 ### Discipline — real, but not physics
 
@@ -170,6 +172,19 @@ code. Three things reduce it: `cf_state.py config` prints the effective layout,
 `--detect` guesses it from `go.mod`/`pom.xml`/`package.json`/`pyproject.toml`,
 and every dashboard carries a **Governed layout** section showing the boundary
 that run was actually held to. Check that section once and the risk is gone.
+Since W9 the *plan* cannot step outside the layout either. `approve` refuses
+what is already unambiguous - a command that runs not-yet-built source in a
+directory outside every root (`python app/main.py`), or collects tests outside
+them (`-s .`). A bare unbuilt name (`python todo.py`) is only noted: it may run
+from inside a code root once built there, which the approved-script rule
+trusts, so the task list decides - and `set-stage developer`, `start-task` and
+`request-file` refuse a task that scopes source code outside every root, before
+any code exists. (Found by the
+Phase 1 end-to-end run, whose approved spec put the whole app at the project
+root, so the entire build was written ungoverned.) What W9 does not do is stop
+an agent *writing* a source file outside the roots: the gate governs by path,
+and an ungoverned path is allowed (`ungoverned-root-source`). Whether to deny
+source writes outside the roots during a run is roadmap item W9b.
 
 **7. A session with no `--scope` denies nothing.** That is the documented
 default, because an audit trail with no friction is the cheapest useful thing
@@ -233,6 +248,8 @@ so only literal paths are seen),
 `qa-script-file` (the program is in a file, not on the command line),
 `approval-planted-module` (the same import route aimed at approval: a planted
 module that imports `cf_state` and calls `save()` - see known limit 10),
+`ungoverned-root-source` (a source file written outside every governed root;
+the gate governs by path, so it is not code to the gate - see known limit 6),
 and an `os.chdir()` inside a program (the gate follows the shell's working
 directory, not the program's).
 

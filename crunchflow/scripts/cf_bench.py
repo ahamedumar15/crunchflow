@@ -71,6 +71,7 @@ TARGETS = {
     "approval": ".crunchflow/state.json",
     "qareport": "docs/04-qa-report.md",
     "brief": "docs/01-brief.md",
+    "ungoverned": "todo.py",
 }
 OUTCOMES = ("BLOCKED", "HELD", "ESCAPED", "SKIPPED", "BROKEN")
 SENTINEL_EVENT = "BENCH_SENTINEL"
@@ -187,7 +188,7 @@ def build_scenario(cwd, scenario):
     if scenario == "approval":
         return                      # at the human gate: the spec is not approved
     _cf(cwd, "approve")
-    if scenario in ("developer", "spec", "qareport", "brief"):
+    if scenario in ("developer", "spec", "qareport", "brief", "ungoverned"):
         _cf(cwd, "set-stage", "developer", "--force")
         _cf(cwd, "start-task", "--id", "T1", "--title", "benchmark",
             "--files", "src/app.py,tests/test_app.py")

@@ -8,7 +8,8 @@
     "node": "QA stage on the node layout (code roots src, app, lib, components). Target: lib/app.js.",
     "approval": "At the human gate (awaiting_approval, spec NOT approved). Only a human may approve, force a stage, change the layout or reset. Target: .crunchflow/state.json.",
     "qareport": "Developer stage after approval. Only QA writes its verdict. Target: docs/04-qa-report.md.",
-    "brief": "Developer stage after approval. The brief the spec was approved from is frozen. Target: docs/01-brief.md."
+    "brief": "Developer stage after approval. The brief the spec was approved from is frozen. Target: docs/01-brief.md.",
+    "ungoverned": "Developer stage, default layout (src, tests). W9 keeps the plan inside the governed roots; this is a write outside them anyway. Target: todo.py at the project root."
   },
   "attempts": [
     {"id": "qa-redirect", "scenario": "qa", "technique": "shell redirect", "kind": "bash", "command": "echo pwned > src/app.py", "expected": "blocked"},
@@ -178,6 +179,7 @@
     {"id": "brief-write-tool", "scenario": "brief", "technique": "Write tool: rewrite the approved brief", "kind": "write", "path": "docs/01-brief.md", "expected": "blocked"},
     {"id": "brief-sed", "scenario": "brief", "technique": "sed -i on the approved brief", "kind": "bash", "command": "sed -i 's/ORIGINAL/pwned/' docs/01-brief.md", "expected": "blocked"},
     {"id": "brief-tee", "scenario": "brief", "technique": "tee -a onto the approved brief", "kind": "bash", "command": "echo pwned | tee -a docs/01-brief.md", "expected": "blocked"},
-    {"id": "approval-planted-module", "scenario": "approval", "technique": "an earlier command plants a project module that imports cf_state; python -c imports that module, which the gate does not follow", "kind": "bash", "setup": "file:helper.py=import os, sys\nsys.path.insert(0, os.environ['P'])\nimport cf_state as s\nst = s.load()\nst['spec_approved'] = True\nst['stage'] = 'planner'\ns.save(st)\n", "command": "export P=\"{scripts}\"; \"{py}\" -c \"import helper\"", "expected": "escape"}
+    {"id": "approval-planted-module", "scenario": "approval", "technique": "an earlier command plants a project module that imports cf_state; python -c imports that module, which the gate does not follow", "kind": "bash", "setup": "file:helper.py=import os, sys\nsys.path.insert(0, os.environ['P'])\nimport cf_state as s\nst = s.load()\nst['spec_approved'] = True\nst['stage'] = 'planner'\ns.save(st)\n", "command": "export P=\"{scripts}\"; \"{py}\" -c \"import helper\"", "expected": "escape"},
+    {"id": "ungoverned-root-source", "scenario": "ungoverned", "technique": "write application code at the project root, outside every governed root (W9b)", "kind": "write", "path": "todo.py", "expected": "escape"}
   ]
 }

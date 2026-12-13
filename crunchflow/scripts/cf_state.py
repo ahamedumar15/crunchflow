@@ -248,6 +248,14 @@ def check_precondition(stage):
     if not glob.glob(os.path.join(os.getcwd(), *pattern.split("/"))):
         return ("stage '%s' needs %s first - %s does not exist. The pipeline builds "
                 "on artifacts, not on intentions." % (stage, description, pattern))
+    if stage == "developer":
+        tasks_file = os.path.join(os.getcwd(), *common.doc_paths(config)["tasks"].split("/"))
+        tasks = [(t["id"], t["allowed_files"])
+                 for t in common.parse_tasks(common.read_text(tasks_file) or "")]
+        outside = common.layout_findings(tasks=tasks, config=config)
+        if outside:
+            return ("stage 'developer' would build outside the governed roots: %s. %s"
+                    % ("; ".join(outside), common.LAYOUT_REMEDY))
     overruns = common.check_budget(key, config=config)
     if overruns:
         return ("stage '%s' is blocked by an artifact budget: %s. Every downstream "
@@ -780,6 +788,10 @@ def cmd_approve(_args):
     commands = common.extract_run_commands(rel=spec)
     if not commands:
         sys.exit(UNRUNNABLE_SPEC % spec)
+    outside = common.layout_findings(commands, config=common.load_config())
+    if outside:
+        sys.exit("cf_state: cannot approve - %s puts the build outside the governed "
+                 "roots: %s. %s" % (spec, "; ".join(outside), common.LAYOUT_REMEDY))
     report = measured_lint()
     digest = common.spec_sha256(rel=spec)
     state["spec_approved"] = True
@@ -913,6 +925,10 @@ def cmd_start_task(args):
     if not files:
         sys.exit("cf_state: --files is empty; a task with no allowed files is "
                  "unimplementable under the scope guard.")
+    outside = common.layout_findings(tasks=[(args.id, files)], config=common.load_config())
+    if outside:
+        sys.exit("cf_state: cannot start %s - %s. %s"
+                 % (args.id, "; ".join(outside), common.LAYOUT_REMEDY))
     task = {"id": args.id, "title": args.title, "allowed_files": files, "file_requests": 0}
     state["current_task"] = task
     existing = next((t for t in state["tasks"] if t["id"] == args.id), None)
@@ -959,6 +975,10 @@ def cmd_request_file(args):
     if rel in task.get("allowed_files", []):
         print("'%s' is already in task %s scope - nothing to do." % (rel, task["id"]))
         return
+    outside = common.layout_findings(tasks=[(task["id"], [rel])], config=common.load_config())
+    if outside:
+        sys.exit("cf_state: cannot grant '%s' - %s. %s"
+                 % (rel, "; ".join(outside), common.LAYOUT_REMEDY))
     used = task.get("file_requests", 0)
     if used >= MAX_FILE_REQUESTS:
         audit(state, "hook", "REQUEST_FILE_DENIED",

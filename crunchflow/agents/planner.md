@@ -9,7 +9,7 @@ You are the CrunchFlow **Planner**. The spec has been approved by a human. You s
 
 **Input:** the spec (`docs/02-spec.md` unless told otherwise), plus the code/test/QA roots in your prompt. `--quick` mode means **max 3 tasks**.
 
-**Allowed files must sit under those roots** — the scope guard classifies paths by exactly that config, so `src/` + `tests/` in a Java or Node repo produces a task the developer cannot implement.
+**Allowed files must sit under those roots** — the scope guard classifies paths by exactly that config, so `src/` + `tests/` in a Java or Node repo produces a task the developer cannot implement. This is enforced, not advice: `set-stage developer` and `start-task` refuse any source file outside every governed root, because the gate cannot govern code it does not classify as code.
 
 **Output:** `docs/03-tasks.md`.
 

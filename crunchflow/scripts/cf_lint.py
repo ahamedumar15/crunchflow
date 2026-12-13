@@ -24,6 +24,11 @@ Traceability (FR -> AC -> task) is reported separately rather than scored: the
 task list does not exist when the Judge writes the spec, so it is a gate the
 Planner's output passes later, not a property of the spec alone.
 
+Layout is reported the same way, unscored but failing the run: every file the
+boot and test commands run, and every source file a task allows, must sit
+under a governed root. A plan that puts the code anywhere else is a plan the
+gate cannot govern (W9) - `approve` refuses it outright.
+
 This script only ever reads. It changes no state and writes no file, so it can
 be run at any stage, by any actor, without touching what the gate governs.
 
@@ -122,7 +127,9 @@ def lint(cwd=None):
         return {"spec": spec_rel, "readable": False, "checks": [],
                 "measured_score": 0, "measured_max": MEASURED_POINTS,
                 "judged_points": JUDGED_POINTS, "judged": [],
-                "traceability": {"status": "n/a", "detail": "no spec to trace"}}
+                "traceability": {"status": "n/a", "detail": "no spec to trace"},
+                "layout": {"status": "n/a", "detail": "no spec to read", "findings": [],
+                           "notes": []}}
 
     brief_text = read_text(os.path.join(base, *brief_rel.split("/")))
     tasks_text = read_text(os.path.join(base, *tasks_rel.split("/")))
@@ -200,7 +207,23 @@ def lint(cwd=None):
         "judged_points": JUDGED_POINTS,
         "judged": [{"check": n, "name": name} for n, name in JUDGED_CHECKS],
         "traceability": traceability(requirements, acs, tasks_text, tasks_rel),
+        "layout": layout(commands, tasks_text, config, base),
     }
+
+
+def layout(commands, tasks_text, config, base):
+    """W9: does the plan keep the build inside the governed roots?"""
+    tasks = [(t["id"], t["allowed_files"]) for t in parse_tasks(tasks_text or "")]
+    findings, notes = common.layout_report(commands, tasks, config, base)
+    if findings:
+        return {"status": "fail", "findings": findings, "notes": notes,
+                "detail": "%d outside the governed roots: %s" % (
+                    len(findings), "; ".join(findings))}
+    detail = "nothing the plan builds is outside the governed roots (%s)" % (
+        ", ".join(common.governed_roots(config)) or "none")
+    if notes:
+        detail += "; note: " + "; ".join(notes)
+    return {"status": "pass", "findings": [], "notes": notes, "detail": detail}
 
 
 def render(report):
@@ -223,6 +246,8 @@ def render(report):
     trace = report["traceability"]
     print("")
     print("TRACEABILITY: %s - %s" % (trace["status"].upper(), trace["detail"]))
+    lay = report["layout"]
+    print("LAYOUT: %s - %s" % (lay["status"].upper(), lay["detail"]))
     print("")
     print("SPEC SCORE: %d measured + up to %d judged (report the sum as <n>/10)"
           % (report["measured_score"], report["judged_points"]))
@@ -245,6 +270,8 @@ def main():
     if not report["readable"]:
         return 2
     if report["measured_score"] < report["measured_max"]:
+        return 1
+    if report["layout"]["status"] == "fail":
         return 1
     return 1 if report["traceability"]["status"] == "fail" else 0
 

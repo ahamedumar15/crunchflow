@@ -15,6 +15,7 @@ import glob
 import hashlib
 import json
 import os
+import posixpath
 import random
 import re
 import shlex
@@ -658,6 +659,154 @@ def classify_path(rel, config=None):
             if under(root) and len(root) > len(best):
                 best, kind = root, name
     return kind
+
+
+# --- does the plan keep the build inside the governed roots? (W9) ---------
+# The gate governs paths, not intentions: a file outside every code and test
+# root is not code to it, so no approval, task scope or stage rule applies to
+# it. The Phase 1 end-to-end run found a spec that put the whole app at the
+# project root (`python todo.py list`, `python -m unittest test_todo`) under
+# the default src/ + tests/ layout - every line of the build was written with
+# the gate looking the other way, and QA's mutation check found no code. These
+# helpers say where a spec's commands and a task's files actually point, so
+# lint, approve and the build loop can refuse a plan that steps outside.
+
+SOURCE_EXTS = SCRIPT_EXTS + (
+    ".tsx", ".jsx", ".go", ".java", ".kt", ".kts", ".rs", ".c", ".cc", ".cpp",
+    ".h", ".hpp", ".cs", ".swift", ".scala", ".vue", ".svelte", ".dart", ".ex",
+    ".exs", ".lua")
+START_DIR_FLAGS = ("-s", "--start-directory", "-t", "--top-level-directory")
+UNITTEST_VALUE_FLAGS = ("-p", "--pattern", "-k") + START_DIR_FLAGS
+
+
+def is_source(rel):
+    return (rel or "").lower().endswith(SOURCE_EXTS)
+
+
+def _project_rel(token):
+    """A project-relative POSIX path for a command token, or None for one that
+    points outside the project, is absolute, or is not a path at all."""
+    text = (token or "").replace("\\", "/").strip()
+    if not text or "://" in text or text.startswith(("-", "$", "~")) or "=" in text:
+        return None
+    if text.startswith("/") or (len(text) > 1 and text[1] == ":"):
+        return None
+    norm = posixpath.normpath(text)
+    if norm == ".." or norm.startswith("../"):
+        return None
+    return norm
+
+
+def command_targets(command):
+    """[(rel, kind)] - the project files ('file') and test directories ('dir')
+    a boot or test command runs. Covers script paths by extension, unittest
+    module names and start directories, and pytest paths. A command that names
+    neither (`npm test`, `go test ./...`) yields nothing: there is nothing to
+    check, which the caller must not read as a pass for every layout."""
+    try:
+        tokens = shlex.split(command or "")
+    except ValueError:
+        tokens = (command or "").split()
+    out = []
+
+    def add(token, kind):
+        if any(ch in token for ch in "*?["):
+            return                             # a pattern, not a path
+        rel = _project_rel(token)
+        if rel is not None and (rel, kind) not in out:
+            out.append((rel, kind))
+
+    module = None
+    if "-m" in tokens and tokens.index("-m") + 1 < len(tokens):
+        module = tokens[tokens.index("-m") + 1]
+    for i, token in enumerate(tokens):
+        previous = tokens[i - 1] if i else ""
+        if previous in START_DIR_FLAGS:
+            add(token, "dir")
+        elif previous in UNITTEST_VALUE_FLAGS:
+            continue                           # -p 'test_*.py', -k name
+        elif token.lower().endswith(SOURCE_EXTS):
+            add(token, "file")
+    if module in ("unittest", "pytest", "py.test"):
+        rest = tokens[tokens.index("-m") + 2:]
+        skip = False
+        for token in rest:
+            if skip:
+                skip = False
+                continue
+            if token in UNITTEST_VALUE_FLAGS:
+                skip = True
+                continue
+            if token.startswith("-") or token == "discover":
+                continue
+            if module == "unittest":
+                if token.lower().endswith(SOURCE_EXTS) or "/" in token:
+                    continue                   # already a path, added above
+                add(token.replace(".", "/") + ".py", "file")
+            else:
+                path = token.split("::", 1)[0]
+                add(path, "file" if path.lower().endswith(SOURCE_EXTS) else "dir")
+    return out
+
+
+def layout_report(commands=None, tasks=None, config=None, cwd=None):
+    """(findings, notes) - where the plan steps outside the governed roots.
+
+    `commands` is {"boot": ..., "test": ...}; `tasks` is [(task_id, [files])].
+
+    A finding is unambiguous and refuses: a test directory outside every root,
+    a source file a command runs that does not exist yet and sits in a
+    directory outside every root, or a source file a task scopes outside every
+    root. A note is only knowable later: a bare name such as `python app.py`
+    may be run from inside a code root once the build puts it there (the
+    approved-script rule in gate.py trusts exactly that), so it is decided by
+    the task list - which the build loop refuses if it puts the file at the
+    root. Files that already exist are pinned by hash at approval, and
+    non-source artefacts (`./build/app`) are not code the build writes, so
+    neither is judged here. A manifest a task scopes (package.json) may live
+    at the root."""
+    config = config or DEFAULT_CONFIG
+    base = os.path.abspath(cwd or os.getcwd())
+    shown = ", ".join(governed_roots(config)) or "none"
+    findings, notes = [], []
+    for kind, command in sorted((commands or {}).items()):
+        for rel, what in command_targets(command):
+            if classify_path(rel, config) is not None:
+                continue
+            if what == "dir":
+                findings.append("the %s command collects tests from '%s', outside every "
+                                "governed root (%s)" % (kind, rel, shown))
+                continue
+            if os.path.exists(os.path.join(base, *rel.split("/"))) or not is_source(rel):
+                continue
+            if "/" not in rel:
+                notes.append("the %s command runs '%s', which does not exist yet: it is "
+                             "governed only if the build puts it under a governed root "
+                             "(%s), and the build loop refuses a task that puts it "
+                             "anywhere else" % (kind, rel, shown))
+            else:
+                findings.append("the %s command runs '%s', source code outside every "
+                                "governed root (%s)" % (kind, rel, shown))
+    for task_id, files in tasks or []:
+        for raw in files:
+            rel = _project_rel(raw)
+            if rel and is_source(rel) and classify_path(rel, config) is None:
+                findings.append("task %s allows '%s', source code outside every "
+                                "governed root (%s)" % (task_id, rel, shown))
+    return findings, notes
+
+
+def layout_findings(commands=None, tasks=None, config=None, cwd=None):
+    """The refusing half of layout_report."""
+    return layout_report(commands, tasks, config, cwd)[0]
+
+
+LAYOUT_REMEDY = (
+    "Code the gate cannot see is code no approval, task scope or QA rule "
+    "applies to. Either put it under a governed root (send the Judge or the "
+    "Planner back), or have a human change the layout so it is governed - "
+    "`cf_state.py config --code-roots ...` (mid-run it needs --force, and the "
+    "gate hands that to the human's permission prompt).")
 
 
 # --- artifact budgets -----------------------------------------------------
