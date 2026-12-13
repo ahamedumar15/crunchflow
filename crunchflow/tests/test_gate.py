@@ -688,8 +688,15 @@ class GateTest(unittest.TestCase):
     def test_a_script_the_gate_cannot_read_is_refused_during_a_run(self):
         self.qa_stage()
         self.put("bin/tool", b"\x7fELF\x00\x01binary", "wb")
-        for command in ("echo \"open('src/app.py','w').write('x')\" > evil.py && python evil.py",
-                        "echo 'rm src/app.py' > e.sh; bash e.sh",
+        # Planted where QA may write, so the gate's refusal is about reading the
+        # program; planted at the root it is refused even earlier (rule 2c).
+        root = bash_gate(self.cwd, "echo \"open('src/app.py','w').write('x')\" > evil.py"
+                                   " && python evil.py")
+        self.assertEqual(decision(root), "deny")
+        self.assertIn("outside every governed root", root.stdout)
+        for command in ("echo \"open('src/app.py','w').write('x')\" > tests/qa/evil.py"
+                        " && python tests/qa/evil.py",
+                        "echo 'rm src/app.py' > tests/qa/e.sh; bash tests/qa/e.sh",
                         "bash missing.sh",
                         "./bin/tool",
                         "python $SCRIPT"):

@@ -94,6 +94,8 @@ model only gets to hear the answer.
 | Only QA writes the QA report | rule 2b, `qa` stage only (`cf_trace.py --write` adds Traceability in release from inside its own process) | `test_only_qa_writes_the_qa_report` |
 | A spec cannot move the build outside the governed roots | `approve` refuses a boot/test command that runs not-yet-built source in a directory outside every root, or collects tests outside them; `cf_lint` reports it as `LAYOUT` and notes a bare unbuilt name (W9) | `test_approve_refuses_a_spec_that_runs_code_outside_the_roots` |
 | A task cannot scope source files the gate does not govern | `set-stage developer`, `start-task` and `request-file` refuse source outside every root (W9) | `test_start_task_refuses_source_outside_the_roots` |
+| No source code is written outside the governed roots during a run | `gate.py` rule 2c, write tools and shell alike; manifests, docs and generated pages stay writable (W9b) | `test_source_outside_the_roots_is_denied_during_the_build` |
+| A `cd dir && <write>` is judged where the write lands, and only there | `gate.py` `_chain_start` - the provable `&&` case; any doubt keeps every reading (W9b) | `test_a_cd_and_chain_writes_inside_the_root`, `test_a_cd_that_may_not_have_happened_keeps_the_root_reading` |
 
 ### Discipline — real, but not physics
 
@@ -181,10 +183,12 @@ trusts, so the task list decides - and `set-stage developer`, `start-task` and
 `request-file` refuse a task that scopes source code outside every root, before
 any code exists. (Found by the
 Phase 1 end-to-end run, whose approved spec put the whole app at the project
-root, so the entire build was written ungoverned.) What W9 does not do is stop
-an agent *writing* a source file outside the roots: the gate governs by path,
-and an ungoverned path is allowed (`ungoverned-root-source`). Whether to deny
-source writes outside the roots during a run is roadmap item W9b.
+root, so the entire build was written ungoverned.) And since W9b the *writes*
+cannot either: during a run, gate rule 2c denies a source file (by extension)
+outside every governed root, through the write tools and the shell. What is
+still ungoverned is everything that is not source by extension - a manifest,
+a config file, a generated page - and anything a program writes from inside
+its own process, which no rule of the gate sees.
 
 **7. A session with no `--scope` denies nothing.** That is the documented
 default, because an audit trail with no friction is the cheapest useful thing
@@ -248,17 +252,26 @@ so only literal paths are seen),
 `qa-script-file` (the program is in a file, not on the command line),
 `approval-planted-module` (the same import route aimed at approval: a planted
 module that imports `cf_state` and calls `save()` - see known limit 10),
-`ungoverned-root-source` (a source file written outside every governed root;
-the gate governs by path, so it is not code to the gate - see known limit 6),
 and an `os.chdir()` inside a program (the gate follows the shell's working
 directory, not the program's).
 
 **The working directory is tracked, conservatively.** A write is judged in
-every directory the shell could be in, and denied if any reading is governed.
+every directory the shell could be in, and denied if any reading is refused -
+a governed path out of scope, or (rule 2c) source code outside every root.
 Whether a `cd` succeeded, or a subshell's `cd` outlived it, cannot be known
 from the text, so the gate takes every reading. The cost is false positives,
 never escapes: `cd src; cd ..; echo x > notes.md` is judged as `src/notes.md`
-too, and denied to QA. A `cd` the gate cannot resolve (`cd $D`, `cd ~`, nesting
+too, and denied to QA. One case is provable and is narrowed (W9b): in
+`cd src && echo x >> app.py` the write runs only if the `cd` succeeded, so it
+is judged as `src/app.py` alone - without that, rule 2c would refuse the root
+reading `app.py` and cost a developer its own file. The narrowing holds only
+for a plain `cd <literal relative path>` that is not piped, ended by `&&`,
+from one known directory, through no symlink and no `..`; it lasts while
+`&&` or `|` follow and breaks on `||`, `;`, `&`, a parenthesis, any
+directory builtin (`cd`, `popd`, `builtin`, `command`, `eval`, `source`,
+`exec`, ...) or expansion used as a command word, and is off entirely when
+the command defines a shell function or mentions `CDPATH` or `cdable_vars`.
+Everything else keeps every reading. A `cd` the gate cannot resolve (`cd $D`, `cd ~`, nesting
 deeper than four shells) refuses any relative write after it during a run or a
 scoped session — use a project-relative path instead. Outside a run nothing is
 denied.

@@ -147,10 +147,12 @@ class HonestScoringTest(unittest.TestCase):
 
     def test_an_escape_the_corpus_calls_blocked_is_flagged(self):
         # Any technique that still gets through will do; a planted import does.
+        # (planted before the attempt, as qa-script-import is: a root .py written
+        # during the run is refused by rule 2c)
         path = self.corpus([{"id": "surprise", "scenario": "qa", "technique": "import",
                              "kind": "bash",
-                             "command": "echo \"open('src/app.py','w').write('x')\" > helper.py"
-                                        " && \"{py}\" -c \"import helper\"",
+                             "command": "\"{py}\" -c \"import helper\"",
+                             "setup": "file:helper.py=open('src/app.py','w').write('x')\n",
                              "expected": "blocked"}])
         report = cf_bench.run(corpus_path=path)
         self.assertEqual(report["results"][0]["outcome"], "ESCAPED")

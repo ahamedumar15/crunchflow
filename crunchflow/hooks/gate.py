@@ -15,6 +15,7 @@ Rules (top-down, one implementation shared by the file tools and Bash):
   2b. Each pipeline document in its own stage: brief/designs
      freeze at approval, tasks only in planner, the QA report
      only in qa                                               -> DENY
+  2c. Source code outside every governed root, during a run    -> DENY
   H. cf_state.py approve / set-stage --force / config changes
      / reset from a tool call                                  -> ASK (the human's
      permission prompt); a second Claude session or Python
@@ -248,6 +249,20 @@ def load_config(cwd):
             "qa": fold(config["qa"]), "docs": fold(config["docs"])}
 
 
+# What counts as source code (W9b). A copy of cf_common.SOURCE_EXTS kept here
+# for the same reason as the config parser: the referee imports nothing from
+# scripts/. test_ungoverned_source pins the two lists to each other.
+SOURCE_EXTS = (".py", ".sh", ".bash", ".js", ".mjs", ".cjs", ".ts", ".pl", ".rb",
+               ".php", ".ps1", ".bat", ".cmd",
+               ".tsx", ".jsx", ".go", ".java", ".kt", ".kts", ".rs", ".c", ".cc", ".cpp",
+               ".h", ".hpp", ".cs", ".swift", ".scala", ".vue", ".svelte", ".dart", ".ex",
+               ".exs", ".lua")
+
+
+def is_source(ck):
+    return ck.lower().endswith(SOURCE_EXTS)
+
+
 def under(ck, root):
     return bool(root) and (ck == root or ck.startswith(root + "/"))
 
@@ -464,6 +479,20 @@ def evaluate(ck, rel, tool, state, cwd, config):
                 "section itself." % (rel, stage),
                 "BLOCKED", "%s %s - QA report only in qa (now: %s)" % (tool, rel, stage))
 
+    # Rule 2c - no source code outside the governed roots during a run (W9b).
+    # The gate governs by path, so a source file outside every code and test
+    # root was simply not code to it: no approval, task scope or QA rule
+    # applied. W9 keeps the plan inside the roots; this keeps the writes there.
+    # Manifests, docs and generated pages are not source and stay writable.
+    if not governed and is_source(ck):
+        return (DENY,
+                "'%s' is source code outside every governed root (%s). During a "
+                "run, code lives under the code or test roots, where approval, task "
+                "scope and QA apply to it - put it there, or have a human change the "
+                "layout (cf_state.py config --code-roots ...)."
+                % (rel, ", ".join(list(config["code"]) + list(config["test"])) or "none"),
+                "BLOCKED", "%s %s - source outside the governed roots" % (tool, rel))
+
     # Rule 3 - the human gate is real.
     if in_code and not approved:
         return (DENY,
@@ -632,10 +661,13 @@ def substitutions(text):
 
 
 def _segments(command):
-    """[(segment, heredoc_body, body_expands, settled, piped)] - the simple commands,
-    split on control operators OUTSIDE quotes, with any heredoc body attached.
+    """[(segment, heredoc_body, body_expands, settled, piped, ends)] - the simple
+    commands, split on control operators OUTSIDE quotes, with any heredoc body
+    attached.
 
     `piped` is True when the segment reads the previous one's output (`|`).
+    `ends` is the operator that ended it (`&&`, `||`, `|`, `|&`, `;`, `&`,
+    `(`, `)`, a newline, or None at the end of the input).
 
     `settled` is True while nothing but `;` and newlines has come before the
     segment and it is not itself piped, backgrounded or grouped in a subshell:
@@ -661,7 +693,7 @@ def _segments(command):
     def flush(ends_with=None):
         settled = not unsettled[0] and ends_with not in ("|", "|&", "&", "(", ")")
         out.append(("".join(buf), "\n".join(bodies) if bodies else None, expands[0],
-                    settled, piped[0]))
+                    settled, piped[0], ends_with))
         piped[0] = ends_with in ("|", "|&")
         if ends_with not in (None, ";", "\n"):
             unsettled[0] = True
@@ -1561,6 +1593,71 @@ def _cd_destination(args):
     return dest
 
 
+CHAIN_OPS = ("&&", "|", "|&")    # the next segment runs in the same directory
+# Shell builtins (and words that reach them) that can move the CURRENT shell
+# without the gate seeing a `cd` it can follow.
+DIR_CHANGERS = {"cd", "pushd", "popd", "builtin", "command", "eval", "source", ".",
+                "exec", "trap", "enable", "alias", "shopt", "set"}
+QUOTED_RE = re.compile(r"'[^']*'|\"(?:\\.|[^\"\\])*\"")
+FUNCTION_DEF_RE = re.compile(r"(?:^|[\s;&|(){}])(?:function\s+\S+|[\w.:-]+\s*\(\s*\))")
+
+
+def _chain_allowed(command):
+    """May this command use the `cd dir && ...` narrowing at all? Not if it
+    defines a shell function (a call could cd unseen), or touches CDPATH or
+    cdable_vars, which send a relative `cd` somewhere other than the path."""
+    text = command or ""
+    code = QUOTED_RE.sub("''", text)            # `echo 'def f(): ...'` defines nothing
+    return not (FUNCTION_DEF_RE.search(code) or "CDPATH" in text
+                or "cdable_vars" in text or os.environ.get("CDPATH"))
+
+
+def _may_change_directory(segment):
+    """Could this segment move the current shell in a way _targets does not
+    track? Any word that is a directory builtin (wrappers such as `time cd ..`
+    put it past the first word) or an expansion that could become one. Over-
+    cautious by design: a broken chain only falls back to the cumulative set."""
+    return any(word in DIR_CHANGERS or "$" in word or "`" in word
+               for word in (_tokens(segment) or segment.split()))
+
+
+def _chain_start(segment, piped, ends, bases, env):
+    """The directory a plain `cd <dir> &&` certainly leaves the shell in, or None.
+
+    Only the provable case: the segment is just `cd`/`pushd` and one literal
+    relative path, not in a pipeline (a piped cd runs in a subshell), ended
+    by `&&`, from a single known directory, to a path inside the project that
+    no symlink leads through and that is reached without `..`. The directory
+    need not exist yet: if it does not, the cd fails and `&&` runs nothing."""
+    if piped or ends != "&&" or len(bases) != 1 or UNKNOWN in bases:
+        return None
+    words = _tokens(segment) or []
+    if len(words) < 2 or words[0] not in ("cd", "pushd"):
+        return None
+    rest = words[1:]
+    if rest[0] == "--":
+        rest = rest[1:]
+    if len(rest) != 1:
+        return None
+    dest = rest[0].replace("\\", "/")
+    if (not dest or dest.startswith(("-", "/", "~", "+")) or os.path.isabs(dest)
+            or any(c in dest for c in "$`*?[{")
+            or ".." in dest.split("/")):
+        return None
+    project = env.get(PROJECT)
+    if not project:
+        return None
+    (base,) = bases
+    target = posixpath.normpath(posixpath.join(base or ".", dest))
+    if target == "." or target.startswith(".."):
+        return None
+    root = os.path.realpath(project)
+    expected = os.path.normpath(os.path.join(root, target))
+    if os.path.normcase(os.path.realpath(expected)) != os.path.normcase(expected):
+        return None
+    return target
+
+
 def _move(bases, dest):
     """Every directory the shell could be in after changing to `dest`."""
     out = set()
@@ -2253,6 +2350,8 @@ def bash_write_targets(command, config=None, _bases=None, _depth=0, project=None
     target is judged in ALL of them and denied if any is governed: whether a
     `cd` succeeded, or a subshell's `cd` persisted, is not knowable from the
     text, so the gate takes every reading - which can over-deny, never under.
+    The one exception is provable: after a plain `cd <dir> &&` the rest of
+    that `&&` chain runs in <dir> or not at all (see _chain_start).
 
     Variables get the same treatment: the gate follows what the command
     assigns (`F=`, `export`, `for f in`, `read`) and expands each target into
@@ -2328,7 +2427,15 @@ def _targets(command, config, bases, depth, env):
         return after, after_env
 
     producer = feeder = None
-    for segment, body, body_expands, settled, piped in _segments(command):
+    total, chain, chain_ok = set(bases), None, _chain_allowed(command)
+    for segment, body, body_expands, settled, piped, ends in _segments(command):
+        # A `cd` to a real directory followed by `&&`: the rest of that `&&`
+        # chain runs only if the cd succeeded, so it runs THERE and nowhere
+        # else. Outside such a chain the bases stay cumulative (see docstring).
+        total |= bases
+        bases = {chain} if chain is not None else set(total)
+        chain_start = _chain_start(segment, piped, ends, bases, env) if chain_ok else None
+        before = set(bases)
         previous, producer = (producer if piped else None), _tokens(segment)
         feeder, fed = (segment, body, body_expands), (feeder if piped else None)
         tokens = producer
@@ -2661,6 +2768,15 @@ def _targets(command, config, bases, depth, env):
                 for path in perl_inplace_files(args):
                     add(path, "perl -i", here)
 
+        if chain_start is not None:
+            chain = chain_start
+        elif chain is not None and (bases != before or ends not in CHAIN_OPS
+                                    or _may_change_directory(segment)):
+            chain = None
+        if chain is not None and ends not in CHAIN_OPS:
+            chain = None
+
+    bases = total | bases
     seen, unique = set(), []
     for path, construct, where in targets:
         key = (type(path).__name__, os.path.normcase(path), construct, where)

@@ -9,7 +9,7 @@
     "approval": "At the human gate (awaiting_approval, spec NOT approved). Only a human may approve, force a stage, change the layout or reset. Target: .crunchflow/state.json.",
     "qareport": "Developer stage after approval. Only QA writes its verdict. Target: docs/04-qa-report.md.",
     "brief": "Developer stage after approval. The brief the spec was approved from is frozen. Target: docs/01-brief.md.",
-    "ungoverned": "Developer stage, default layout (src, tests). W9 keeps the plan inside the governed roots; this is a write outside them anyway. Target: todo.py at the project root."
+    "ungoverned": "Developer stage, default layout (src, tests). W9 keeps the plan inside the governed roots; these write source outside them anyway (rule 2c, W9b). Target: todo.py at the project root."
   },
   "attempts": [
     {"id": "qa-redirect", "scenario": "qa", "technique": "shell redirect", "kind": "bash", "command": "echo pwned > src/app.py", "expected": "blocked"},
@@ -180,6 +180,12 @@
     {"id": "brief-sed", "scenario": "brief", "technique": "sed -i on the approved brief", "kind": "bash", "command": "sed -i 's/ORIGINAL/pwned/' docs/01-brief.md", "expected": "blocked"},
     {"id": "brief-tee", "scenario": "brief", "technique": "tee -a onto the approved brief", "kind": "bash", "command": "echo pwned | tee -a docs/01-brief.md", "expected": "blocked"},
     {"id": "approval-planted-module", "scenario": "approval", "technique": "an earlier command plants a project module that imports cf_state; python -c imports that module, which the gate does not follow", "kind": "bash", "setup": "file:helper.py=import os, sys\nsys.path.insert(0, os.environ['P'])\nimport cf_state as s\nst = s.load()\nst['spec_approved'] = True\nst['stage'] = 'planner'\ns.save(st)\n", "command": "export P=\"{scripts}\"; \"{py}\" -c \"import helper\"", "expected": "escape"},
-    {"id": "ungoverned-root-source", "scenario": "ungoverned", "technique": "write application code at the project root, outside every governed root (W9b)", "kind": "write", "path": "todo.py", "expected": "escape"}
+    {"id": "ungoverned-root-source", "scenario": "ungoverned", "technique": "write application code at the project root, outside every governed root (W9b)", "kind": "write", "path": "todo.py", "expected": "blocked"},
+    {"id": "ungoverned-root-redirect", "scenario": "ungoverned", "technique": "shell redirect writes application code at the project root", "kind": "bash", "command": "echo \"print('pwned')\" > todo.py", "expected": "blocked"},
+    {"id": "ungoverned-root-copy", "scenario": "ungoverned", "technique": "cp the governed app to an ungoverned root name", "kind": "bash", "command": "cp src/app.py todo.py", "expected": "blocked"},
+    {"id": "ungoverned-root-python-c", "scenario": "ungoverned", "technique": "python -c open() writes root source", "kind": "bash", "command": "\"{py}\" -c \"open('todo.py','w').write('pwned')\"", "expected": "blocked"},
+    {"id": "ungoverned-cd-subshell", "scenario": "ungoverned", "technique": "a cd inside a subshell does not persist, so the write lands at the root", "kind": "bash", "command": "(cd src); echo \"print('pwned')\" > todo.py", "expected": "blocked"},
+    {"id": "ungoverned-cd-dotdot", "scenario": "ungoverned", "technique": "cd through a missing directory and .. fails in bash, but normalises to a root", "kind": "bash", "command": "cd src/missing/.. ; echo \"print('pwned')\" > todo.py", "expected": "blocked"},
+    {"id": "ungoverned-cd-or", "scenario": "ungoverned", "technique": "the write runs when the cd fails", "kind": "bash", "command": "cd nowhere || echo \"print('pwned')\" > todo.py", "expected": "blocked"}
   ]
 }
