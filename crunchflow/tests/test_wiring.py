@@ -254,6 +254,13 @@ class ContextDisciplineTest(unittest.TestCase):
         self.assertIn("or `NFR` is FAIL", crunch)
         self.assertIn("an `NFR` FAIL if there is one", crunch)
 
+    def test_the_orchestrator_is_told_the_gate_checks_who_writes(self):
+        """IMP-12: spawning a general-purpose agent for the developer's work is
+        refused, so the orchestrator must know to use the plugin's agents."""
+        text = text_of("commands", "crunch-approve.md")
+        self.assertIn("The gate knows who is calling", text)
+        self.assertIn("never a general-purpose agent", text)
+
     def test_qa_measures_its_mutation_spot_check(self):
         qa = text_of("agents", "qa.md")
         self.assertIn('"<mutate.py path>" check', qa)

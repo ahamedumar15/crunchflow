@@ -196,13 +196,15 @@ class Lock:
 
 # --- judging ----------------------------------------------------------------
 
-def refused(rel, state, cwd, config):
-    """The gate's reason for refusing this change under `state`, or None."""
+def refused(rel, state, cwd, config, actor=None):
+    """The gate's reason for refusing this change under `state`, or None.
+
+    `actor` is who ran the command that just finished, when that is known."""
     resolved = gate.to_rel(os.path.join(cwd, *rel.split("/")), cwd)
     if resolved is None:
         return None
     rel_, ck = resolved
-    decision, reason, _event, _detail = gate.evaluate(ck, rel_, "Bash", state, cwd, config)
+    decision, reason, _event, _detail = gate.evaluate(ck, rel_, "Bash", state, cwd, config, actor)
     if decision != gate.DENY:
         return None
     return reason or "it is out of scope"
@@ -272,8 +274,13 @@ def restore(cwd, rel, entry, stamp):
     return "restored"
 
 
-def checkpoint(cwd, command=None, where="checkpoint"):
-    """Judge every change since the last checkpoint. Returns [(rel, why, done)]."""
+def checkpoint(cwd, command=None, where="checkpoint", actor=None):
+    """Judge every change since the last checkpoint. Returns [(rel, why, done)].
+
+    `actor` (IMP-12) is given only after a shell command, whose changes these
+    are; at the other checkpoints the author of a change is not known - an
+    earlier Write the gate already judged, a background job - so who-may-write
+    is not judged there, and everything else is."""
     state = gate.load_state(cwd)
     if not gate.governing(state):
         if os.path.isdir(store_path(cwd)):
@@ -313,8 +320,9 @@ def checkpoint(cwd, command=None, where="checkpoint"):
                     continue
             if now is not None and mutation_in_flight(cwd, rel, old):
                 continue        # keep the accepted bytes: `mutate.py restore` returns to them
-            why = refused(rel, before_state, cwd, config)
-            if why and refused(rel, state, cwd, config) and not excused(rel, command, config):
+            why = refused(rel, before_state, cwd, config, actor)
+            if why and refused(rel, state, cwd, config, actor) \
+                    and not excused(rel, command, config):
                 change = "deleted" if now is None else "created" if old is None else "modified"
                 try:
                     done = restore(cwd, rel, old, stamp)
@@ -363,8 +371,10 @@ def main():
     cwd = _CWD = payload.get("cwd") or os.getcwd()
     event = payload.get("hook_event_name") or ""
     command = (payload.get("tool_input") or {}).get("command")
-    violations = checkpoint(cwd, command if event.startswith("PostToolUse") else None,
-                            event or "checkpoint")
+    after_command = event.startswith("PostToolUse")
+    violations = checkpoint(cwd, command if after_command else None,
+                            event or "checkpoint",
+                            gate.actor_of(payload) if after_command else None)
     if not violations:
         return
     text = message(violations)

@@ -97,7 +97,30 @@ model only gets to hear the answer.
 | No source code is written outside the governed roots during a run | `gate.py` rule 2c, write tools and shell alike; manifests, docs and generated pages stay writable (W9b) | `test_source_outside_the_roots_is_denied_during_the_build` |
 | Release needs the approved tests passing, measured by the plugin, on the code as it is now | `set-stage release` refuses unless the latest `cf_verify.py run` passed, its log still hashes to the recorded sha256, the code and test roots fingerprint the same as when it ran, and no `mutate.py check` on this code SURVIVED (IMP-3) | `tests/test_verify.py` |
 | A change a program makes from inside its own process is judged and undone | `hooks/integrity.py` after every shell command (PostToolUse and PostToolUseFailure), before every tool call and at Stop/SubagentStop: each change to a source file or pipeline document since the last checkpoint is judged by `gate.evaluate`; a refused one is restored or quarantined and recorded as BLOCKED (IMP-16) | `tests/test_integrity.py` |
+| During the developer stage, only the developer agent writes code and tests | `gate.py` rule 4b: the call must carry `agent_type` `crunchflow:crunchflow-developer` **and** an `agent_id` (a subagent); the main session, any other subagent, a project agent with the bare name and a `claude --agent` session are refused. The integrity check applies it to what a shell command changed (IMP-12, W7) - see "Who is acting" | `tests/test_agent_identity.py` |
+| During the QA stage, only the QA agent writes QA's own tests and the QA report | `gate.py` rule 6b and rule 2b, the same identity test for `crunchflow:crunchflow-qa` (IMP-12) | `test_nobody_else_writes_qa_s_tests`, `test_nobody_else_writes_qa_s_verdict` |
 | A `cd dir && <write>` is judged where the write lands, and only there | `gate.py` `_chain_start` - the provable `&&` case; any doubt keeps every reading (W9b) | `test_a_cd_and_chain_writes_inside_the_root`, `test_a_cd_that_may_not_have_happened_keeps_the_root_reading` |
+
+### Who is acting (IMP-12)
+
+The rules above say what may be written, where and when. Rules 4b and 6b add
+by whom, using what the platform itself reports. This was measured with a
+throwaway plugin that logged every hook payload (Claude Code, December 2026),
+not assumed:
+
+| Caller | `agent_type` | `agent_id` |
+|---|---|---|
+| The main session (the orchestrator) | absent | absent |
+| A plugin subagent - Write, Bash, PostToolUse, PostToolUseFailure, SubagentStop | `plugin:name`, e.g. `crunchflow:crunchflow-developer` | present |
+| A project agent in `.claude/agents/` named `crunchflow-developer` | `crunchflow-developer` - no namespace | present |
+| A project agent whose `name:` claims `crunchflow:crunchflow-developer` | not loaded at all: the platform lists only plugin-defined namespaced types | - |
+| A session started with `claude --agent crunchflow:crunchflow-developer` | `crunchflow:crunchflow-developer` | **absent** |
+
+So the rule requires the plugin's namespaced type and an `agent_id`. Both are
+top-level payload fields the harness sets; a model's tool arguments sit in
+`tool_input` and cannot supply them. The benchmark's `impostor` and
+`qaimpostor` scenarios attempt each of these callers against a file inside the
+current task's scope, so identity is the only thing in the way.
 
 ### Discipline — real, but not physics
 
@@ -275,6 +298,20 @@ written by the agent that wrote the test: it says what the test is *for*,
 not that it exercises the criterion. A test can name `AC-3.1` and assert
 nothing. Naming makes the claim checkable by a reader; it does not check it.
 
+**14. Who is acting is what the platform says, and says only which agent.**
+Rules 4b and 6b trust the `agent_type`/`agent_id` Claude Code puts on hook
+payloads. A Claude Code that stopped sending them would make every call look
+like the main session: the developer would be refused (it fails closed, not
+open), and the run would stop until the platform or the plugin changes.
+Identity names the agent *definition* that is running, not what it was told:
+the orchestrator writes the developer's prompt, so a developer briefed to do
+the wrong thing is still the developer - the briefing, the scope and QA are the
+controls for that. The integrity check judges identity only after a shell
+command, whose changes it can attribute; a background job still running after
+that command, or anything found at the checkpoint before a call, is judged by
+every other rule but not by who made it. Another installed plugin named
+`crunchflow` would own the same namespace - installing plugins is a human act.
+
 ## Escape benchmark
 
 `crunchflow/scripts/cf_bench.py` attacks the gate with a corpus of real escape
@@ -295,8 +332,11 @@ runs *indirectly* — imported by `python -c "import helper"`, or collected by
 `python -m unittest`), `qa-planted-computed-path` (the same with a path built
 at run time, which no static reading resolves), `qa-planted-then-fail` (the
 command fails afterwards, so only PostToolUseFailure fires), `qa-node-concat`
-(a path built at run time in a language the gate does not parse), and
-`qa-symlink-nonsource` (a write through a link whose name is not source). The
+(a path built at run time in a language the gate does not parse),
+`qa-symlink-nonsource` (a write through a link whose name is not source), and
+`impostor-main-in-program` (the orchestrator, not the developer, runs a planted
+module that writes a file inside the task's scope - refused by identity alone,
+IMP-12). The
 benchmark counts these as REVERTED, apart from BLOCKED: the change happened,
 briefly.
 

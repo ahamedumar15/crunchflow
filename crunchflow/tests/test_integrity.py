@@ -20,9 +20,11 @@ INTEGRITY = os.path.join(h.ROOT, "hooks", "integrity.py")
 ORIGINAL = "def main():\n    return 1\n"
 
 
-def hook(cwd, event="PostToolUse", command="python -c 'import helper'", tool="Bash"):
+def hook(cwd, event="PostToolUse", command="python -c 'import helper'", tool="Bash",
+         agent="stage"):
     payload = {"hook_event_name": event, "tool_name": tool, "cwd": cwd,
                "tool_input": {"command": command} if tool == "Bash" else {"file_path": "x"}}
+    payload.update(h.identity(cwd, agent))
     return subprocess.run([sys.executable, INTEGRITY], input=json.dumps(payload),
                           capture_output=True, text=True, encoding="utf-8", cwd=cwd,
                           timeout=60)
@@ -202,7 +204,7 @@ class Kept(Run):
         hook(self.cwd, "PreToolUse")
         self.put("src/app.py", "def main():\n    return 3\n")
         h.cf(self.cwd, "set-stage", "qa", "--force")        # same command, say
-        hook(self.cwd)
+        hook(self.cwd, agent=h.STAGE_AGENTS["developer"])   # ...run by the developer
         self.assertEqual(self.read("src/app.py"), "def main():\n    return 3\n")
 
     def test_the_traceability_writer_is_excused_for_the_qa_report_only(self):

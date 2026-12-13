@@ -55,6 +55,6 @@ Setup facts:
 
 ## Rules
 
-- All state through `cf_state.py`; never write `src/` yourself — only the developer agent does, under the scope guard. This includes shell writes: the gate governs `Bash` too.
+- All state through `cf_state.py`; never write `src/` yourself — only the developer agent does, under the scope guard. This includes shell writes: the gate governs `Bash` too. The gate knows who is calling: in the developer stage it refuses code and test writes from anyone but `crunchflow-developer`, and in QA it refuses QA's tests and report from anyone but `crunchflow-qa` — so spawn those two by exactly those agent types, and never a general-purpose agent to do their work.
 - Never edit `docs/02-spec.md` after approval. It is hash-bound: changing it blocks every code write until a human re-approves (`CF verify-spec` shows the mismatch).
 - Report failures honestly: a red QA run that heals on loop 2 is a feature — show it. Never suppress a `CONCERNS` field.

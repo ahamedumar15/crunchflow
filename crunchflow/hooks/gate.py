@@ -316,6 +316,39 @@ def record_transcript(cwd, payload):
         pass
 
 
+# IMP-12 - who is acting. Claude Code puts `agent_type` and `agent_id` on every
+# hook payload from inside a subagent, and on none from the main session. The
+# type of a plugin's agent is namespaced (`crunchflow:crunchflow-developer`), and
+# a project's own .claude/agents/ cannot define a namespaced name - so the
+# developer's identity cannot be claimed from the project. A session started
+# with `claude --agent <type>` carries the type with NO agent_id, so both are
+# required. (Measured, not assumed: see THREAT_MODEL.md, "Who is acting".)
+ROLE_AGENTS = {
+    "developer": "crunchflow:crunchflow-developer",
+    "qa": "crunchflow:crunchflow-qa",
+}
+
+
+def actor_of(payload):
+    """Who made this call, from the hook payload the platform sends."""
+    payload = payload or {}
+    return {"type": payload.get("agent_type") or None,
+            "id": payload.get("agent_id") or None}
+
+
+def acting_as(actor, role):
+    """Is this the plugin's own agent for `role`, running as a subagent?"""
+    return bool(actor and actor.get("id")) and actor.get("type") == ROLE_AGENTS[role]
+
+
+def describe_actor(actor):
+    if not actor or not actor.get("type"):
+        return "the main session"
+    if not actor.get("id"):
+        return "a session started as '%s' (not a subagent)" % actor["type"]
+    return "the '%s' agent" % actor["type"]
+
+
 def decide(decision, reason=""):
     print(json.dumps({"hookSpecificOutput": {
         "hookEventName": "PreToolUse",
@@ -382,12 +415,16 @@ def to_rel(file_path, cwd):
     return rel, casekey(rel)
 
 
-def evaluate(ck, rel, tool, state, cwd, config):
+def evaluate(ck, rel, tool, state, cwd, config, actor=None):
     """The rules. Returns (decision, reason, audit_event, audit_detail).
 
     Single implementation, used by both the file tools and the Bash targets:
     two copies of a rule set is two rule sets. Which paths are code, tests or
     QA's own tests comes from the project's config, not from this file.
+
+    `actor` is who made the call (actor_of), when that is known. None means it
+    is not - the integrity check judging a change whose author it cannot name -
+    and then the identity rules (4b, 6b) are not applied; every other rule is.
     """
     kind = classify(ck, config)
     in_code = kind == "code"
@@ -472,6 +509,12 @@ def evaluate(ck, rel, tool, state, cwd, config):
                 "%s is written only in the planner stage (current stage: %s)."
                 % (rel, stage),
                 "BLOCKED", "%s %s - tasks only in planner (now: %s)" % (tool, rel, stage))
+    if is_qa_report and stage == "qa" and actor is not None and not acting_as(actor, "qa"):
+        return (DENY,
+                "%s is QA's verdict, written only by the QA agent (%s). This call "
+                "came from %s." % (rel, ROLE_AGENTS["qa"], describe_actor(actor)),
+                "BLOCKED", "%s %s - QA report by %s, not QA"
+                % (tool, rel, describe_actor(actor)))
     if is_qa_report and stage != "qa":
         return (DENY,
                 "%s is QA's verdict and is written only in the qa stage (current "
@@ -525,6 +568,14 @@ def evaluate(ck, rel, tool, state, cwd, config):
                     "QA writes its OWN tests under %s/ only - never the developer's "
                     "tests." % config["qa"],
                     "BLOCKED", "%s %s - QA tests live in %s/" % (tool, rel, config["qa"]))
+        # Rule 6b - QA's tests are QA's own (IMP-12).
+        if in_qa_tests and actor is not None and not acting_as(actor, "qa"):
+            return (DENY,
+                    "QA's own tests under %s/ are written only by the QA agent (%s). "
+                    "This call came from %s." % (config["qa"], ROLE_AGENTS["qa"],
+                                                 describe_actor(actor)),
+                    "BLOCKED", "%s %s - QA test written by %s, not QA"
+                    % (tool, rel, describe_actor(actor)))
         if in_qa_tests:
             return (ALLOW, "", "ALLOWED", "%s %s (qa)" % (tool, rel))
         return (ALLOW, "", None, None)
@@ -536,6 +587,20 @@ def evaluate(ck, rel, tool, state, cwd, config):
                 % stage,
                 "BLOCKED",
                 "%s %s - src writes only in developer stage (now: %s)" % (tool, rel, stage))
+
+    # Rule 4b - and only by the developer (IMP-12, W7). Stage and scope say
+    # what may be written and where; this says by whom. The orchestrator is a
+    # dispatcher: if it could write the task's files itself, the TDD agent, its
+    # briefing and its handoff would all be optional.
+    if stage == "developer" and (in_code or in_tests) and actor is not None \
+            and not acting_as(actor, "developer"):
+        return (DENY,
+                "during the developer stage, code and tests are written only by the "
+                "developer agent (%s). This call came from %s. Spawn the developer "
+                "with its briefing (cf_brief.py developer --task <id>)."
+                % (ROLE_AGENTS["developer"], describe_actor(actor)),
+                "BLOCKED", "%s %s - written by %s, not the developer"
+                % (tool, rel, describe_actor(actor)))
 
     # Rule 5 - the scope guard: only the current task's files.
     if stage == "developer" and (in_code or in_tests):
@@ -2926,6 +2991,7 @@ def main():
 
     tool = data.get("tool_name", "")
     tool_input = data.get("tool_input") or {}
+    who = actor_of(data)
     global _PAYLOAD_CWD
     cwd = data.get("cwd") or os.getcwd()
     _PAYLOAD_CWD = cwd
@@ -3012,7 +3078,7 @@ def main():
                     continue
                 actor = "hook(bash:%s)" % label
                 decision, reason, event, detail = evaluate(ck, rel, "Bash", state, cwd,
-                                                          config)
+                                                          config, who)
                 if decision == DENY:
                     append_audit(cwd, event or "BLOCKED",
                                  detail or ("Bash %s %s" % (label, rel)), actor)
@@ -3034,7 +3100,7 @@ def main():
         allow()
     rel, ck = resolved
 
-    decision, reason, event, detail = evaluate(ck, rel, tool, state, cwd, config)
+    decision, reason, event, detail = evaluate(ck, rel, tool, state, cwd, config, who)
     if event:
         append_audit(cwd, event, detail)
     if decision == DENY:

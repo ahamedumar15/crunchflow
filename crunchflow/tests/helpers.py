@@ -38,14 +38,43 @@ def cf(cwd, *args, check=True, stdin=None):
     return r
 
 
+# IMP-12: the agent each stage's work is dispatched to, as the platform names it.
+STAGE_AGENTS = {"developer": "crunchflow:crunchflow-developer",
+                "qa": "crunchflow:crunchflow-qa"}
+MAIN = None          # agent= for a call from the main session (no identity at all)
+
+
+def identity(cwd, agent="stage"):
+    """The agent_type/agent_id a hook payload carries for this call.
+
+    agent="stage" (the default) is the agent the pipeline dispatches for the
+    current stage - the developer in `developer`, QA in `qa`, the main session
+    in every other stage. That is who makes the calls the older tests model.
+    agent=MAIN is the main session; any other string is a subagent of that
+    type; a dict is passed through as given (e.g. a type with no agent_id).
+    """
+    if agent == "stage":
+        try:
+            stage = read_state(cwd).get("stage")
+        except (OSError, ValueError):
+            stage = None
+        agent = STAGE_AGENTS.get(stage)
+    if agent is None:
+        return {}
+    if isinstance(agent, dict):
+        return dict(agent)
+    return {"agent_type": agent, "agent_id": "a" + agent.split(":")[-1][:10] + "0001"}
+
+
 def gate(cwd, file_path, tool="Write", raw_stdin=None, command=None, transcript=None,
-         run_from=None):
+         run_from=None, agent="stage"):
     """Invoke the gate as a real hook subprocess.
 
     `cwd` is the project in the payload; `run_from` is where the hook PROCESS
     runs, which Claude Code does not promise is the project root. They differ
     on purpose in the regression tests: resolving a relative write target
     against the process cwd instead of the payload cwd failed the gate open.
+    `agent` says who is calling - see identity().
     """
     if raw_stdin is not None:
         payload = raw_stdin
@@ -53,6 +82,7 @@ def gate(cwd, file_path, tool="Write", raw_stdin=None, command=None, transcript=
         tool_input = {"command": command} if command is not None else {"file_path": file_path}
         body = {"tool_name": "Bash" if command is not None else tool,
                 "tool_input": tool_input, "cwd": cwd}
+        body.update(identity(cwd, agent))
         if transcript:
             body["transcript_path"] = transcript
         payload = json.dumps(body)
@@ -61,8 +91,8 @@ def gate(cwd, file_path, tool="Write", raw_stdin=None, command=None, transcript=
                           encoding="utf-8")
 
 
-def bash_gate(cwd, command, run_from=None):
-    return gate(cwd, "", command=command, run_from=run_from)
+def bash_gate(cwd, command, run_from=None, agent="stage"):
+    return gate(cwd, "", command=command, run_from=run_from, agent=agent)
 
 
 def decision(result):
