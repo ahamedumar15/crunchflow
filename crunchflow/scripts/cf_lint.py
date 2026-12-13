@@ -24,6 +24,12 @@ Traceability (FR -> AC -> task) is reported separately rather than scored: the
 task list does not exist when the Judge writes the spec, so it is a gate the
 Planner's output passes later, not a property of the spec alone.
 
+Non-functional requirements (IMP-7) are reported the same way: `NFR-n`, with
+criteria `AC-Nn.m`. Every NFR needs a criterion, and every NFR criterion must
+say how it is measured - `Measured by: benchmark | automated scan | manual`.
+They are not FRs: the edge-case check does not apply to them, and a spec with
+no NFRs lints exactly as it always did.
+
 Layout is reported the same way, unscored but failing the run: every file the
 boot and test commands run, and every source file a task allows, must sit
 under a governed root. A plan that puts the code anywhere else is a plan the
@@ -128,6 +134,7 @@ def lint(cwd=None):
                 "measured_score": 0, "measured_max": MEASURED_POINTS,
                 "judged_points": JUDGED_POINTS, "judged": [],
                 "traceability": {"status": "n/a", "detail": "no spec to trace"},
+                "nfr": {"status": "n/a", "detail": "no spec to read", "findings": []},
                 "layout": {"status": "n/a", "detail": "no spec to read", "findings": [],
                            "notes": []}}
 
@@ -207,8 +214,46 @@ def lint(cwd=None):
         "judged_points": JUDGED_POINTS,
         "judged": [{"check": n, "name": name} for n, name in JUDGED_CHECKS],
         "traceability": traceability(requirements, acs, tasks_text, tasks_rel),
+        "nfr": nfr(brief_text, spec_text),
         "layout": layout(commands, tasks_text, config, base),
     }
+
+
+def nfr(brief_text, spec_text):
+    """IMP-7: each NFR has a criterion, and each criterion says how it is measured.
+
+    Declared NFRs come from the brief when it declares any, else from the spec,
+    the same rule as for FRs - so a spec cannot quietly add a non-functional
+    requirement the brief never stated, any more than a functional one.
+    """
+    declared, source = set(common.nfr_entries(brief_text)), "brief"
+    if not declared:
+        declared, source = set(common.nfr_entries(spec_text)), "spec"
+    criteria = common.nfr_ac_entries(spec_text)
+    if not declared and not criteria:
+        return {"status": "n/a", "findings": [],
+                "detail": "the spec declares no non-functional requirement"}
+    covered = set(n for n, _ in criteria)
+    findings = []
+    for n in sorted(declared - covered):
+        findings.append("NFR-%d has no criterion (AC-N%d.1, ...)" % (n, n))
+    for n in sorted(covered - declared):
+        findings.append("AC-N%d.x belong to NFR-%d, which the %s does not declare"
+                        % (n, n, source))
+    unmeasured = ["AC-N%d.%d" % key for key, text in sorted(criteria.items())
+                  if not common.measurement_method(text)]
+    if unmeasured:
+        findings.append("%s %s not say how %s measured (`Measured by: %s`)" % (
+            ", ".join(unmeasured), "does" if len(unmeasured) == 1 else "do",
+            "it is" if len(unmeasured) == 1 else "they are",
+            " | ".join(common.MEASUREMENT_METHODS)))
+    if findings:
+        return {"status": "fail", "findings": findings,
+                "detail": "; ".join(findings)}
+    methods = sorted(set(common.measurement_method(t) for t in criteria.values()))
+    return {"status": "pass", "findings": [],
+            "detail": "%d NFRs -> %d criteria, each measured (%s); NFRs from %s"
+                      % (len(declared), len(criteria), ", ".join(methods), source)}
 
 
 def layout(commands, tasks_text, config, base):
@@ -246,6 +291,9 @@ def render(report):
     trace = report["traceability"]
     print("")
     print("TRACEABILITY: %s - %s" % (trace["status"].upper(), trace["detail"]))
+    nfrs = report.get("nfr") or {"status": "n/a"}
+    if nfrs["status"] != "n/a":
+        print("NFR: %s - %s" % (nfrs["status"].upper(), nfrs["detail"]))
     lay = report["layout"]
     print("LAYOUT: %s - %s" % (lay["status"].upper(), lay["detail"]))
     print("")
@@ -272,6 +320,8 @@ def main():
     if report["measured_score"] < report["measured_max"]:
         return 1
     if report["layout"]["status"] == "fail":
+        return 1
+    if report["nfr"]["status"] == "fail":
         return 1
     return 1 if report["traceability"]["status"] == "fail" else 0
 

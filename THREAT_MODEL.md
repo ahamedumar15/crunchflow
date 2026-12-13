@@ -268,6 +268,13 @@ still QA's report, not measured. The measurement runs as the same
 operating-system user as the agents, so it is as trustworthy as the machine
 it ran on, and its logs are tamper-evident, not signed.
 
+**13. A test naming a criterion is a claim, not proof.** `cf_trace.py` reports
+which tests name each AC (`test_ac_3_1_...`, or `AC-3.1` in a comment), and
+under `traceability: strict` a criterion no test names is a gap. The name is
+written by the agent that wrote the test: it says what the test is *for*,
+not that it exercises the criterion. A test can name `AC-3.1` and assert
+nothing. Naming makes the claim checkable by a reader; it does not check it.
+
 ## Escape benchmark
 
 `crunchflow/scripts/cf_bench.py` attacks the gate with a corpus of real escape

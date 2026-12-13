@@ -45,13 +45,13 @@ Setup facts:
 
 5. **Judge, then measure the spec.** `CF set-stage judge` → spawn `crunchflow-judge`, telling it to read `docs/01-brief.md` and every `docs/design-*.md`, and giving it the code and test roots from `CF config` → `HANDOFF parse judge`.
 
-   Then **you** run `LINT` — the Judge has no shell, and a spec's author is the last thing that should grade it. It decides six of the ten points mechanically. If any measured check FAILED, or `LAYOUT` is FAIL (the spec runs code outside the governed roots, which `approve` refuses outright), spawn the Judge **once more** with the linter's output verbatim, have it fix exactly what was named, and re-run `LINT`. Twice round at most; if it still fails, take the score as it stands and tell the human which checks are red.
+   Then **you** run `LINT` — the Judge has no shell, and a spec's author is the last thing that should grade it. It decides six of the ten points mechanically. If any measured check FAILED, or `LAYOUT` is FAIL (the spec runs code outside the governed roots, which `approve` refuses outright), or `NFR` is FAIL (a non-functional requirement with no criterion, or a criterion that does not say how it is measured), spawn the Judge **once more** with the linter's output verbatim, have it fix exactly what was named, and re-run `LINT`. Twice round at most; if it still fails, take the score as it stands and tell the human which checks are red.
 
    Record it: `CF spec-score <n>` — an **integer 0-10** (measured + the Judge's four judged). Never invent a measured point the linter did not award, and never pass a percentage: `spec-score` refuses anything outside 0-10, so a Judge scoring out of 100 stops the run here rather than writing 93 into state.
 
 6. **THE HUMAN GATE — stop here.** `CF set-stage awaiting_approval`, then report, from the parsed handoffs and the linter output only:
    - the SPEC SCORE **split into measured and judged** (e.g. "6/6 measured + 3/4 judged = 9/10"), so the human knows which half is evidence,
-   - any measured check still failing, named, and a `LAYOUT` FAIL if there is one (approval will refuse that spec until the code is under a governed root or a human changes the layout),
+   - any measured check still failing, named, and a `LAYOUT` FAIL if there is one (approval will refuse that spec until the code is under a governed root or a human changes the layout), and an `NFR` FAIL if there is one,
    - one line per candidate design — its `LENS` and `STACK`, from the architect handoffs,
    - which design the Judge used as `BASE` and what it `GRAFTED`,
    - "Review `docs/02-spec.md` — edit it directly if you want changes,"

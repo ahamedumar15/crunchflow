@@ -334,6 +334,7 @@ def show_config(config, source):
     print("  docs root     %s" % config["docs_root"])
     paths = common.doc_paths(config)
     print("  artefacts     %s" % ", ".join(paths[k] for k in ("brief", "spec", "tasks")))
+    print("  traceability  %s" % config.get("traceability", "standard"))
     center = config.get("command_center") or {}
     print("  cmd center    %s" % (
         "autostart on  -> http://127.0.0.1:%d" % center.get("port", 7717)
@@ -449,8 +450,9 @@ def cmd_config(args):
     also cannot change mid-run - the layout a build started under is the
     layout it finishes under.
     """
-    setting = any([args.preset, args.detect, args.code_roots, args.test_roots,
-                   args.qa_test_root, args.docs_root])
+    layout = any([args.preset, args.detect, args.code_roots, args.test_roots,
+                  args.qa_test_root, args.docs_root])
+    setting = layout or bool(args.traceability)
     if not setting:
         if os.path.exists(common.config_path()):
             source = common.config_path()
@@ -472,11 +474,15 @@ def cmd_config(args):
                  "Finish or reset the run first (--force overrides; it is audited)."
                  % state.get("stage"))
 
-    config = dict(common.DEFAULT_CONFIG)
+    current = common.load_config()
+    # Only --traceability: change that and nothing else. A layout flag starts
+    # from the defaults, as it always has.
+    config = dict(current) if not layout else dict(common.DEFAULT_CONFIG)
     # The Command Center setting is not part of the governed layout, and this
     # rewrites the whole file: carry it across, or a --preset would silently
-    # switch off a dashboard somebody turned on.
-    config["command_center"] = dict(common.load_config()["command_center"])
+    # switch off a dashboard somebody turned on. The same for traceability.
+    config["command_center"] = dict(current["command_center"])
+    config["traceability"] = args.traceability or current["traceability"]
     if args.detect:
         name, marker = detect_layout()
         if not name:
@@ -507,9 +513,9 @@ def cmd_config(args):
         json.dump(config, f, indent=2)
     if state:
         audit(state, "human", "CONFIG_SET",
-              "code=%s tests=%s qa=%s docs=%s"
+              "code=%s tests=%s qa=%s docs=%s traceability=%s"
               % (config["code_roots"], config["test_roots"],
-                 config["qa_test_root"], config["docs_root"]))
+                 config["qa_test_root"], config["docs_root"], config["traceability"]))
         save(state)
     show_config(config, "written to %s" % common.config_path())
 
@@ -816,12 +822,14 @@ def cmd_approve(_args):
             "judged_points": report["judged_points"],
             "failed_checks": failed,
             "traceability": report["traceability"]["status"],
+            "nfr": (report.get("nfr") or {}).get("status", "n/a"),
             "at": now(),
         }
         audit(state, "harness", "SPEC_LINT",
               "%d/%d measured checks passed%s"
               % (report["measured_score"], report["measured_max"],
-                 "; failed: " + ", ".join(failed) if failed else ""))
+                 "; failed: " + ", ".join(failed) if failed else "")
+              + ("; NFR: fail" if state["spec_lint"]["nfr"] == "fail" else ""))
     audit(state, "human", "SPEC_APPROVED", "%s sha256=%s" % (spec, digest))
     audit(state, "human", "APPROVED_COMMANDS",
           "; ".join("%s=%s" % (k, v) for k, v in sorted(commands.items())))
@@ -1462,6 +1470,9 @@ def main():
     s.add_argument("--test-roots", help="comma-separated prefixes holding tests")
     s.add_argument("--qa-test-root", help="where QA writes its own tests")
     s.add_argument("--docs-root", help="where the pipeline writes its documents")
+    s.add_argument("--traceability", choices=common.TRACEABILITY_MODES,
+                   help="strict: an acceptance criterion no test names is a "
+                        "traceability gap (standard: a warning)")
     s.add_argument("--force", action="store_true",
                    help="change the layout mid-run (audited; moves the boundary a build is held to)")
     s.set_defaults(fn=cmd_config)

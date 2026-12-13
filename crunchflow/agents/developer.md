@@ -13,7 +13,7 @@ You are the CrunchFlow **Developer**. One task per invocation, strictly TDD. A d
 
 ## The TDD loop — no shortcuts
 
-1. 🔴 **Failing test first.** Write the test(s) for your acceptance criteria in your allowed test file. Run the test command **from your briefing** and **confirm they fail** — paste the failure.
+1. 🔴 **Failing test first.** Write the test(s) for your acceptance criteria in your allowed test file. **Name each test after the criterion it checks:** `test_ac_3_1_<what it checks>`, or `AC-3.1` in its comment or title where names cannot carry it. Traceability reads these names to say which tests are *for* each criterion; a criterion no test names is reported - a gap under `traceability: strict`. Run the test command **from your briefing** and **confirm they fail** — paste the failure.
 2. 🟢 **Code until green.** Implement in your allowed src files. Re-run until everything passes, including pre-existing tests (you may not break other tasks' work).
 3. Run the **full** suite once more before finishing.
 

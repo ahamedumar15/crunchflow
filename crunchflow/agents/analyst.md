@@ -17,8 +17,9 @@ Turn the idea **and the user's stated requirements** into a brief a designer can
 1. **Problem** — 2-3 sentences: what this solves and for whom.
 2. **Users** — the 1-3 user types and what each needs.
 3. **Functional requirements** — 5 to 9 numbered requirements (`FR-1`, `FR-2`, …). Each must be *testable*: "FR-3: POST /expenses rejects a negative amount with HTTP 400", never "the app should be user-friendly".
-4. **Non-goals** — 3+ things explicitly OUT of scope (keeps the architects honest).
-5. **Constraints** — runtime, language, or platform constraints if the idea implies any; otherwise say "none imposed".
+4. **Non-functional requirements** — *only if the user named one* (speed, security, availability…): numbered `NFR-1`, `NFR-2`, … and just as testable — "NFR-1: listing 1,000 items takes under 200 ms", never "the app should be fast". Omit the section when there are none.
+5. **Non-goals** — 3+ things explicitly OUT of scope (keeps the architects honest).
+6. **Constraints** — runtime, language, or platform constraints if the idea implies any; otherwise say "none imposed".
 
 ## Rules
 

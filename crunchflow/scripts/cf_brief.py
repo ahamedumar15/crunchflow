@@ -218,6 +218,9 @@ def architect_briefing(base, lens, config):
         "brief": brief_rel,
         "requirements": [{"id": "FR-%d" % n, "number": n, "text": requirements[n]}
                          for n in sorted(requirements)],
+        # IMP-7: an NFR the architects never see is one no design accounts for.
+        "non_functional": [{"id": "NFR-%d" % n, "number": n, "text": t}
+                           for n, t in sorted(common.nfr_entries(text).items())],
         "non_goals": section(text, SECTION_RES["non_goals"]),
         "constraints": section(text, SECTION_RES["constraints"]),
     }
@@ -243,6 +246,11 @@ def render_architect(brief):
     for requirement in brief["requirements"]:
         out.append("- **%s**: %s" % (requirement["id"], requirement["text"]))
     out.append("")
+    if brief.get("non_functional"):
+        out.append("## Non-functional requirements (%d)" % len(brief["non_functional"]))
+        for requirement in brief["non_functional"]:
+            out.append("- **%s**: %s" % (requirement["id"], requirement["text"]))
+        out.append("")
     if brief["non_goals"]:
         out.append("## Out of scope")
         for item in brief["non_goals"]:

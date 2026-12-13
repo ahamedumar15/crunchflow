@@ -83,7 +83,8 @@ class HumanOnlyOperationsAreReferredToTheHuman(AtTheGate):
 
     # AC-1.3
     def test_changing_the_layout_is_referred_including_abbreviations(self):
-        for args in ("--preset node", "--pre node", "--code-roots lib", "--detect", "--force"):
+        for args in ("--preset node", "--pre node", "--code-roots lib", "--detect", "--force",
+                     "--traceability standard", "--trace strict"):
             with self.subTest(args):
                 result = self.bash('python "%s" config %s' % (CF, args))
                 self.assertEqual(h.decision(result), "ask")

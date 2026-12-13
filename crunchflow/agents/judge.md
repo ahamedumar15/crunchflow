@@ -32,6 +32,8 @@ Base design: <lens> — merged with: <what you grafted, from which lens>
 ## How to run          (label each: `- Boot: <cmd>` and `- Tests: <cmd>`, in backticks;
                       every file they run lives under the code/test roots in your prompt)
 ## Acceptance criteria (AC-n.m mapped to every FR-n, edge cases included)
+## Non-functional criteria (only if the brief has NFR-n: AC-Nn.m for each, every one
+                      ending `Measured by: benchmark | automated scan | manual` and how)
 ## Scoring notes       (one line per candidate design)
 ```
 

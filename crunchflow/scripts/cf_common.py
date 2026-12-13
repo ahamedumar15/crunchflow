@@ -516,7 +516,11 @@ DEFAULT_CONFIG = {
     "qa_test_root": "tests/qa",
     "docs_root": "docs",
     "command_center": dict(COMMAND_CENTER_DEFAULTS),
+    # IMP-4: "strict" makes an acceptance criterion that no test names a
+    # traceability gap; "standard" reports it as a warning.
+    "traceability": "standard",
 }
+TRACEABILITY_MODES = ("standard", "strict")
 
 # Prefix matching, never globs: a deny must always be explainable by reading
 # one string. A layout these do not cover is spelled out root by root.
@@ -594,6 +598,8 @@ def load_config(cwd=None):
         root = normalize_root(raw.get(field))
         if root:
             config[field] = root
+    if raw.get("traceability") in TRACEABILITY_MODES:
+        config["traceability"] = raw["traceability"]
     center = raw.get("command_center")
     if isinstance(center, dict):
         # `is True` on purpose: 1 and "yes" are not a human saying yes, and a
@@ -893,6 +899,19 @@ TASK_HEADING_RE = re.compile(r"^#{2,3}\s*T(\d+)\s*:", re.IGNORECASE)
 
 FR_RE = re.compile(r"\bFR-(\d+)\b")
 AC_RE = re.compile(r"\bAC-(\d+)\.(\d+)\b")
+# IMP-7: non-functional requirements carry their own IDs - `NFR-n`, with
+# criteria `AC-Nn.m` - so neither pattern above ever matches them ("NFR-1" has
+# no word boundary before its "FR"; "AC-N1.1" has a letter where FR_RE's
+# digits go). A spec without NFRs parses exactly as it did before.
+NFR_RE = re.compile(r"\bNFR-(\d+)\b")
+NFR_AC_RE = re.compile(r"\bAC-N(\d+)\.(\d+)\b")
+# An NFR criterion says how it is checked, because "fast" and "secure" have no
+# failing test until somebody decides what to measure: a benchmark, an
+# automated scan, or a person looking. `Measured by: benchmark - ...`.
+MEASUREMENT_METHODS = ("benchmark", "automated scan", "manual")
+MEASUREMENT_RE = re.compile(
+    r"\bmeasured\s+by\b\**\s*[:\u2014\u2013-]?\s*\**\s*"
+    r"(benchmark|automated\s+scan|manual)\b", re.IGNORECASE)
 # An ID is DEFINED when a label follows it - "FR-1:", "**FR-1**:", "FR-1 - ".
 # A bare mention ("as required by FR-1") defines nothing, which is what stops a
 # spec's prose from inventing requirements the brief never stated.
@@ -945,7 +964,7 @@ def is_edge(text):
     return False
 
 
-def fr_entries(text):
+def fr_entries(text, pattern=FR_RE):
     """{n: text} for every FR the document DEFINES, else every one it mentions.
 
     The fallback matters for a brief that lists requirements in a table or a
@@ -957,12 +976,12 @@ def fr_entries(text):
     # bullets) continues into those lines; they are part of its text.
     wrapping = []                              # (table, number) the last line set
     for line in (text or "").splitlines():
-        if wrapping and is_continuation(line) and not FR_RE.search(line):
+        if wrapping and is_continuation(line) and not pattern.search(line):
             for table, number in wrapping:
                 table[number] = (table[number] + " " + line.strip()).strip()
             continue
         wrapping = []
-        for match in FR_RE.finditer(line):
+        for match in pattern.finditer(line):
             number = int(match.group(1))
             rest = line[match.end():].strip(ID_STRIP)
             if number not in mentioned or (rest and not mentioned[number]):
@@ -988,6 +1007,64 @@ def is_continuation(line):
 def fr_ids(text):
     """The set of FR numbers a document declares."""
     return set(fr_entries(text))
+
+
+def nfr_entries(text):
+    """{n: text} for every NFR-n the document defines (else mentions) - IMP-7."""
+    return fr_entries(text, NFR_RE)
+
+
+def nfr_ac_entries(text):
+    """{(nfr, m): text} for every AC-Nn.m criterion - IMP-7."""
+    found = {}
+    for line in (text or "").splitlines():
+        for match in NFR_AC_RE.finditer(line):
+            key = (int(match.group(1)), int(match.group(2)))
+            rest = line[match.end():].strip(ID_STRIP)
+            if key not in found or (rest and not found[key]):
+                found[key] = rest
+    return found
+
+
+def measurement_method(text):
+    """'benchmark', 'automated scan' or 'manual' - how an NFR criterion says it
+    is measured - or None when it does not say."""
+    match = MEASUREMENT_RE.search(text or "")
+    return " ".join(match.group(1).lower().split()) if match else None
+
+
+# IMP-4: a test names the criterion it is for, either literally (`AC-3.1` in a
+# comment, docstring or test title) or in its name (`test_ac_3_1_rejects_empty`).
+AC_NAME_RE = re.compile(r"(?:^|_)ac_?(\d+)_(\d+)(?=_|$)", re.IGNORECASE)
+
+
+def ac_tags(text, signatures=None):
+    """{AC id: [the tests that name it]} for one test file.
+
+    A tag is attributed to the innermost function or method it sits in, by
+    line - signatures as cf_index records them - or to "(file)" when it sits
+    outside any. A test's own name counts as naming the ACs it spells.
+    """
+    signatures = [sig for sig in (signatures or []) if sig.get("kind") != "class"]
+
+    def owner(line):
+        best = None
+        for sig in signatures:
+            start, end = sig.get("line") or 0, sig.get("end_line")
+            if start <= line and (end is None or line <= end):
+                if best is None or start >= best.get("line", 0):
+                    best = sig
+        return best["name"] if best else "(file)"
+
+    found = {}
+    for number, line in enumerate((text or "").splitlines(), 1):
+        for match in AC_RE.finditer(line):
+            found.setdefault("AC-%s.%s" % match.groups(), set()).add(owner(number))
+    for sig in signatures:
+        short = sig["name"].rsplit(".", 1)[-1]
+        for match in AC_NAME_RE.finditer(short):
+            found.setdefault("AC-%s.%s" % match.groups(), set()).add(sig["name"])
+    return dict((ac, sorted(names)) for ac, names in sorted(found.items()))
 
 
 def ac_entries(text):

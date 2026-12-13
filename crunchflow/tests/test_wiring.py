@@ -229,6 +229,31 @@ class ContextDisciplineTest(unittest.TestCase):
         self.assertIn("`VERIFY run`", text)
         self.assertIn("QA's PASS does not stand", text)
 
+    def test_developer_and_qa_are_told_to_name_tests_after_criteria(self):
+        """IMP-4: traceability reads test names, so the agents must write them."""
+        for name in ("developer.md", "qa.md"):
+            with self.subTest(name):
+                text = text_of("agents", name)
+                self.assertIn("Name each test after the criterion it checks", text)
+                self.assertIn("test_ac_3_1_", text)
+                self.assertIn("traceability: strict", text)
+
+    def test_qa_is_told_its_recorded_acs_are_checked(self):
+        self.assertIn("compared with the ones your tests name", text_of("agents", "qa.md"))
+
+    def test_release_reports_traceability_warnings(self):
+        self.assertIn("WARN:", text_of("agents", "release.md"))
+
+    def test_nfrs_are_written_measured_and_retried_on_a_lint_failure(self):
+        """IMP-7: the Analyst may declare NFR-n, the Judge writes AC-Nn.m with
+        a method, and the orchestrator sends an NFR FAIL back to the Judge."""
+        self.assertIn("NFR-1", text_of("agents", "analyst.md"))
+        self.assertIn("Measured by: benchmark | automated scan | manual",
+                      text_of("agents", "judge.md"))
+        crunch = text_of("commands", "crunch.md")
+        self.assertIn("or `NFR` is FAIL", crunch)
+        self.assertIn("an `NFR` FAIL if there is one", crunch)
+
     def test_qa_measures_its_mutation_spot_check(self):
         qa = text_of("agents", "qa.md")
         self.assertIn('"<mutate.py path>" check', qa)

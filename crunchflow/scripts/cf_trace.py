@@ -19,7 +19,12 @@ So the chain is resolved here instead, from the derived index:
 
 Every link is a lookup, not a judgement. What a script cannot do is decide
 whether a test genuinely exercises the criterion it is filed under - so this
-never claims that. It resolves the chain, marks what does not resolve, and
+never claims that. What it can do (IMP-4) is say which tests NAME each
+criterion - `AC-3.1` in a comment or title, or a name like `test_ac_3_1_...` -
+separately for the developer's tests and QA's. A criterion no test names is a
+warning, or a gap when the config says `traceability: strict`; and the ACs QA
+recorded as covered (`qa-record --acs`) are compared with the ones its tests
+actually name. It resolves the chain, marks what does not resolve, and
 leaves the Release agent to narrate what it means.
 
 Reproducible: sorted throughout, no timestamps, so two runs over the same
@@ -71,6 +76,11 @@ def load(base):
                 % cf_index.FILENAMES[kind])
         if status != "ok" or data is None:
             raise CannotTrace("%s is %s." % (cf_index.FILENAMES[kind], status))
+        if kind == "symbols" and any(
+                entry.get("kind") in ("test", "qa_test") and "ac_tags" not in entry
+                for entry in data.get("files") or []):
+            cf_index.build(base, only=kind)          # built before tests were tagged
+            data, status = cf_index.load_verified(kind, base)
         out[kind] = data
     return out
 
@@ -105,8 +115,19 @@ def trace(base):
     criteria = dict((c["id"], c) for c in requirements["acceptance_criteria"])
     qa_tests = sorted(((state.get("qa") or {}).get("authored") or {})
                       .get("test_files") or [])
+    strict = common.load_config(base).get("traceability") == "strict"
 
-    rows, gaps = [], []
+    # Which tests name each AC, by whose tests they are.
+    named = {}
+    for entry in symbols.get("files") or []:
+        side = {"test": "developer", "qa_test": "qa"}.get(entry.get("kind"))
+        if not side:
+            continue
+        for ac_id, owners in (entry.get("ac_tags") or {}).items():
+            bucket = named.setdefault(ac_id, {"developer": [], "qa": []})[side]
+            bucket.extend("%s::%s" % (entry["path"], owner) for owner in owners)
+
+    rows, gaps, warnings = [], [], []
     for requirement in requirements["requirements"]:
         fr = requirement["id"]
         owning = sorted(fr_to_task.get(fr) or [])
@@ -137,9 +158,16 @@ def trace(base):
                 gaps.append("%s resolves to no code file" % ac_id)
             elif not tests:
                 gaps.append("%s resolves to no test file" % ac_id)
+            by = named.get(ac_id) or {"developer": [], "qa": []}
+            by = {"developer": sorted(set(by["developer"])), "qa": sorted(set(by["qa"]))}
+            if not by["developer"] and not by["qa"]:
+                (gaps if strict else warnings).append(
+                    "%s is named by no test (tests touch its code, but none says it "
+                    "is for this criterion)" % ac_id)
             rows.append({
                 "requirement": fr,
                 "requirement_text": requirement["text"],
+                "named_by": by,
                 "criterion": ac_id,
                 "criterion_text": criteria.get(ac_id, {}).get("text", ""),
                 "edge_case": criteria.get(ac_id, {}).get("edge_case", False),
@@ -154,7 +182,20 @@ def trace(base):
                 "requirement": fr, "requirement_text": requirement["text"],
                 "criterion": None, "criterion_text": "", "edge_case": False,
                 "tasks": owning, "code": [], "tests": [], "resolves": False,
+                "named_by": {"developer": [], "qa": []},
             })
+
+    for ac_id in sorted(set(named) - set(criteria)):
+        warnings.append("tests name %s, which the approved spec does not declare" % ac_id)
+    authored = ((state.get("qa") or {}).get("authored") or {})
+    if authored:
+        claimed = set(authored.get("acceptance_criteria") or [])
+        qa_named = set(ac for ac, by in named.items() if by["qa"])
+        for ac_id in sorted(claimed - qa_named):
+            warnings.append("QA recorded %s as covered, but no QA test names it" % ac_id)
+        for ac_id in sorted((qa_named - claimed) & set(criteria)):
+            warnings.append("QA tests name %s, but QA did not record it as covered"
+                            % ac_id)
 
     return {
         "rows": rows,
@@ -167,7 +208,11 @@ def trace(base):
             "tasks": len(tasks["tasks"]),
             "resolved": len([r for r in rows if r["resolves"]]),
             "unresolved": len([r for r in rows if not r["resolves"]]),
+            "named": len([r for r in rows if r["criterion"]
+                          and (r["named_by"]["developer"] or r["named_by"]["qa"])]),
         },
+        "warnings": sorted(set(warnings)),
+        "strict": strict,
         "ok": not gaps,
         "spec": requirements["sources"]["spec"]["path"],
         "spec_sha256": requirements["source_sha256"],
@@ -181,22 +226,29 @@ def render_markdown(report):
                "below is a lookup, not a judgement. Spec `%s` (sha256 `%s...`)."
                % (report["spec"], report["spec_sha256"][:12]))
     out.append("")
-    out.append("| FR | AC | Task | Code | Test |")
-    out.append("|---|---|---|---|---|")
+    out.append("| FR | AC | Task | Code | Test | Tests naming it |")
+    out.append("|---|---|---|---|---|---|")
     for row in report["rows"]:
-        out.append("| %s | %s | %s | %s | %s |" % (
+        by = row.get("named_by") or {"developer": [], "qa": []}
+        out.append("| %s | %s | %s | %s | %s | %s |" % (
             row["requirement"],
             "%s%s" % (row["criterion"] or "—",
                       " *(edge)*" if row["edge_case"] else ""),
             ", ".join(row["tasks"]) or "—",
             ", ".join("`%s`" % p for p in row["code"]) or "—",
-            ", ".join("`%s`" % p for p in row["tests"]) or "—"))
+            ", ".join("`%s`" % p for p in row["tests"]) or "—",
+            ", ".join(part for part in (
+                "%d dev" % len(by["developer"]) if by["developer"] else "",
+                "%d QA" % len(by["qa"]) if by["qa"] else "") if part) or "**none**"))
     out.append("")
     counts = report["counts"]
     out.append("%d/%d criteria resolve end to end across %d requirements and "
                "%d tasks." % (counts["resolved"],
                               counts["resolved"] + counts["unresolved"],
                               counts["requirements"], counts["tasks"]))
+    out.append("%d/%d criteria are named by at least one test%s."
+               % (counts["named"], counts["criteria"],
+                  " (strict: an unnamed criterion is a gap)" if report["strict"] else ""))
     if report["qa_own_tests"]:
         out.append("")
         out.append("QA's independent tests: %s"
@@ -206,6 +258,11 @@ def render_markdown(report):
         out.append("**Unresolved:**")
         for gap in report["gaps"]:
             out.append("- %s" % gap)
+    if report["warnings"]:
+        out.append("")
+        out.append("**Warnings:**")
+        for warning in report["warnings"]:
+            out.append("- %s" % warning)
     out.append("")
     out.append("_A resolved row means the IDs connect. Whether a test actually "
                "exercises its criterion is a question this table does not "
@@ -220,11 +277,16 @@ def render_report(report):
                % (counts["requirements"], counts["criteria"], counts["tasks"]))
     out.append("  %d/%d criteria resolve FR -> AC -> task -> code -> test"
                % (counts["resolved"], counts["resolved"] + counts["unresolved"]))
+    out.append("  %d/%d criteria named by a test%s"
+               % (counts["named"], counts["criteria"],
+                  " (strict)" if report["strict"] else ""))
     for row in report["rows"]:
-        out.append("  %-6s %-9s %-8s %s"
+        by = row.get("named_by") or {"developer": [], "qa": []}
+        out.append("  %-6s %-9s %-8s %-10s dev %d, QA %d"
                    % (row["requirement"], row["criterion"] or "-",
                       ", ".join(row["tasks"]) or "-",
-                      "ok" if row["resolves"] else "UNRESOLVED"))
+                      "ok" if row["resolves"] else "UNRESOLVED",
+                      len(by["developer"]), len(by["qa"])))
     affinity = report.get("affinity") or {}
     if affinity.get("identical_scopes"):
         out.append("")
@@ -236,6 +298,10 @@ def render_report(report):
         out.append("")
         for gap in report["gaps"]:
             out.append("  GAP: %s" % gap)
+    if report["warnings"]:
+        out.append("")
+        for warning in report["warnings"]:
+            out.append("  WARN: %s" % warning)
     return "\n".join(out) + "\n"
 
 

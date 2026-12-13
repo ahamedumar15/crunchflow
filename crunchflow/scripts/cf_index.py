@@ -722,6 +722,12 @@ def build_symbols(base, config):
                 entry["metadata"]["reason"] = "no declarations matched"
         else:
             entry["metadata"]["reason"] = "no parser for this language"
+        if entry["kind"] in ("test", "qa_test"):
+            # IMP-4: which acceptance criteria each test names, so traceability
+            # can say which tests are FOR a criterion, not just near its code.
+            entry["ac_tags"] = ({} if size > MAX_PARSE_BYTES else
+                                common.ac_tags(common.read_text(full) or "",
+                                               entry["signatures"]))
         files.append(entry)
 
     return {

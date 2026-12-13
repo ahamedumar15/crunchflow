@@ -148,6 +148,13 @@ told it may not award a measured point. The number you see at the gate comes
 back split, so you know which half is evidence:
 `6/6 measured + 3/4 judged = 9/10`.
 
+Non-functional requirements are optional and checked alongside: `NFR-n`, with
+criteria `AC-Nn.m` that each end `Measured by: benchmark | automated scan |
+manual`. The linter fails an NFR with no criterion and a criterion with no
+method; it is not a SPEC SCORE point, and a spec without NFRs lints exactly as
+before. NFR criteria are not yet traced to tasks and tests the way FR criteria
+are - they are measured by the method they name.
+
 ## Watch it live
 
 The Release stage writes `storyboard.html` — the run as a single vertical build
@@ -362,6 +369,10 @@ python <plugin>/scripts/cf_trace.py           # FR -> AC -> task -> code -> test
   in, and **refuses outright** if the index was built from a spec that is not the
   approved one. The artifact whose whole purpose is to be trustworthy is no
   longer one a model could complete plausibly.
+  It also reports which tests *name* each criterion (`test_ac_3_1_...`, or
+  `AC-3.1` in a comment), and checks QA's recorded coverage against what its
+  tests name. A criterion no test names is a warning; with
+  `cf_state.py config --traceability strict` it is a gap.
 
 The safety property throughout: a briefing is a faster route to the same
 information, never a wider one. Every index is sha-bound to the documents it came
