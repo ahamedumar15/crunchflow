@@ -275,5 +275,60 @@ class SpecLintTest(unittest.TestCase):
                       text)
 
 
+
+class CriterionTextTest(unittest.TestCase):
+    """An AC's text comes from where it is DEFINED, never from a mention.
+
+    imp47-e2e: the spec said "(pinned by AC-7.3)." in its design notes, above
+    "- AC-7.3 Edge: with `.nextid` removed ...". The parser kept the first text
+    it saw, so the developer and QA were briefed on AC-7.3 as `).` - and QA,
+    with nothing to test, recorded no coverage for it.
+    """
+
+    def setUp(self):
+        sys.path.insert(0, os.path.join(h.ROOT, "scripts"))
+        import cf_common
+        self.common = cf_common
+
+    def test_a_mention_above_the_definition_does_not_become_its_text(self):
+        text = ("- Known gap: a reused id is possible (pinned by AC-7.3).\n"
+                "## Acceptance criteria\n"
+                "- AC-7.3 Edge: with the counter removed, add prints 3.\n")
+        self.assertEqual(self.common.ac_entries(text)[(7, 3)],
+                         "Edge: with the counter removed, add prints 3.")
+
+    def test_every_way_specs_write_a_definition_counts(self):
+        for line, expected in (
+                ("- AC-1.1: returns 201.", "returns 201."),
+                ("- **AC-1.1** (FR-1) returns 201.", "(FR-1) returns 201."),
+                ("1. AC-1.1 returns 201.", "returns 201."),
+                ("### AC-1.1: returns 201", "returns 201"),
+                ("AC-1.1: returns 201.", "returns 201.")):
+            with self.subTest(line):
+                text = "See AC-1.1, AC-1.2 below.\n" + line + "\n"
+                self.assertEqual(self.common.ac_entries(text)[(1, 1)], expected)
+
+    def test_a_table_row_defines_its_criterion(self):
+        text = ("| FR-1 | AC-1.1, AC-1.2 |\n"
+                "| AC-1.1 | returns 201 | I |\n")
+        self.assertIn("returns 201", self.common.ac_entries(text)[(1, 1)])
+
+    def test_ids_and_their_order_do_not_depend_on_where_they_are_defined(self):
+        text = ("Covers AC-2.1 and AC-1.1.\n"
+                "- AC-1.1: first.\n- AC-2.1: second.\n")
+        self.assertEqual(list(self.common.ac_entries(text)), [(2, 1), (1, 1)])
+
+    def test_an_id_that_is_only_mentioned_keeps_its_mention(self):
+        text = "Edge cases are in AC-3.2: an empty title is refused.\n"
+        self.assertEqual(self.common.ac_entries(text)[(3, 2)],
+                         "an empty title is refused.")
+
+    def test_nfr_criteria_follow_the_same_rule(self):
+        text = ("Speed is pinned by AC-N1.1).\n"
+                "- AC-N1.1: p95 under 200 ms. Measured by: benchmark\n")
+        self.assertEqual(self.common.nfr_ac_entries(text)[(1, 1)],
+                         "p95 under 200 ms. Measured by: benchmark")
+
+
 if __name__ == "__main__":
     unittest.main()

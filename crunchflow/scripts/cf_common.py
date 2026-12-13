@@ -1016,14 +1016,7 @@ def nfr_entries(text):
 
 def nfr_ac_entries(text):
     """{(nfr, m): text} for every AC-Nn.m criterion - IMP-7."""
-    found = {}
-    for line in (text or "").splitlines():
-        for match in NFR_AC_RE.finditer(line):
-            key = (int(match.group(1)), int(match.group(2)))
-            rest = line[match.end():].strip(ID_STRIP)
-            if key not in found or (rest and not found[key]):
-                found[key] = rest
-    return found
+    return criterion_entries(text, NFR_AC_RE)
 
 
 def measurement_method(text):
@@ -1069,14 +1062,38 @@ def ac_tags(text, signatures=None):
 
 def ac_entries(text):
     """{(fr, n): the text that follows the ID} for every AC in the document."""
-    found = {}
+    return criterion_entries(text, AC_RE)
+
+
+# A criterion is DEFINED where its ID leads the line - after nothing but a
+# bullet, a list number, a heading mark, a table pipe or bold. Specs write that
+# every way ("- AC-1.1: ...", "- **AC-1.1** (FR-1) ...", "- AC-7.3 Edge: ...",
+# "| AC-1.1 | ... |"), so a label after the ID cannot be required the way it is
+# for FRs. Anywhere else on a line the ID is only mentioned.
+CRITERION_LEAD_RE = re.compile(r"^\s*(?:#{1,6}\s*|(?:[-*+]|\d+[.)])\s+)?\|?\s*\**\s*$")
+
+
+def criterion_entries(text, pattern):
+    """{(owner, n): text} for every criterion `pattern` finds.
+
+    Every ID found anywhere is kept - which IDs a spec has does not depend on
+    where they are written. Its TEXT comes from where it is defined, so a prose
+    mention above the definition ("...pinned by AC-7.3).") cannot stand in for
+    the criterion: that left a real run briefing its developer and QA on `).`.
+    Only an ID that is never defined falls back to the first mention with text.
+    """
+    defined, mentioned, order = {}, {}, []
     for line in (text or "").splitlines():
-        for match in AC_RE.finditer(line):
+        for match in pattern.finditer(line):
             key = (int(match.group(1)), int(match.group(2)))
+            if key not in defined and key not in mentioned:
+                order.append(key)                  # document order, as before
             rest = line[match.end():].strip(ID_STRIP)
-            if key not in found or (rest and not found[key]):
-                found[key] = rest
-    return found
+            table = defined if CRITERION_LEAD_RE.match(line[:match.start()]) else mentioned
+            if key not in table or (rest and not table[key]):
+                table[key] = rest
+    return dict((key, defined[key] if key in defined else mentioned[key])
+                for key in order)
 
 
 def parse_tasks(text):

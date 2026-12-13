@@ -155,6 +155,18 @@ class TraceabilityTest(unittest.TestCase):
 
     # --- the gaps, which is the point ---------------------------------------
 
+    def test_criterion_text_comes_from_its_definition_not_a_mention(self):
+        """imp47-e2e: a mention above the definition briefed AC-7.3 as `).`."""
+        self.stand_up(spec=SPEC.replace(
+            "- AC-1.2: POST /items with a missing name returns 400.\n",
+            "- AC-1.2: POST /items with a missing name returns 400.\n").replace(
+            "# Spec: item store\n",
+            "# Spec: item store\nA missing name is handled (see AC-1.2).\n", 1))
+        row = next(r for r in trace_json(self.cwd)["rows"]
+                   if r["criterion"] == "AC-1.2")
+        self.assertEqual(row["criterion_text"],
+                         "POST /items with a missing name returns 400.")
+
     def test_a_requirement_with_no_criterion_is_a_gap(self):
         self.stand_up(spec=SPEC.replace(
             "- AC-2.1: GET /items returns items newest first.\n", "")
