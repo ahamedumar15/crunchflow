@@ -31,8 +31,12 @@ INDEX = os.path.join(PLUGIN, "scripts", "cf_index.py")
 
 
 def cf(*args):
+    # The example plays the person at the keyboard: their own terminal, so no
+    # gate prompt record is involved (CLAUDECODE removed), and a named reviewer.
+    env = dict(os.environ)
+    env.pop("CLAUDECODE", None)
     r = subprocess.run([sys.executable, CF] + list(args), cwd=HERE,
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, env=env)
     if r.returncode != 0:
         sys.exit("cf_state %s failed: %s" % (args, r.stderr.strip()))
     return r.stdout.strip()
@@ -104,7 +108,7 @@ def main():
     expect(bash('echo "just ship it" > src/app.py'), "deny",
            "Bash redirect into src/app.py with no approved spec")
 
-    print("\n" + cf("approve"))
+    print("\n" + cf("approve", "--by", "Example Reviewer"))
     expect(write("docs/02-spec.md"), "deny", "Write docs/02-spec.md after approval")
 
     print("\nbuild loop:")
@@ -118,7 +122,8 @@ def main():
             print("  " + cf("request-file", "src/dates.py", "--reason",
                             "inclusive date-bound parsing is shared by list and totals"))
             expect(write("src/dates.py"), "allow", "T3 writes src/dates.py (granted)")
-        cf("complete-task", "--unproven", "illustrative run: no code is executed")
+        cf("complete-task", "--unproven", "illustrative run: no code is executed",
+            "--by", "Example Reviewer")
 
     print("\nQA - the examiner cannot touch the exam:")
     cf("set-stage", "qa")
@@ -134,7 +139,8 @@ def main():
     cf("set-stage", "developer")
     cf("start-task", "--id", "T3", "--title", TASKS[2][1], "--files", TASKS[2][2])
     expect(write("src/store.py"), "allow", "T3 fixes src/store.py")
-    cf("complete-task", "--unproven", "illustrative run: no code is executed")
+    cf("complete-task", "--unproven", "illustrative run: no code is executed",
+            "--by", "Example Reviewer")
     cf("set-stage", "qa")
     cf("log", "qa", "VERDICT", "--detail", "PASS - 19 passed, mutation caught, smoke test green")
 

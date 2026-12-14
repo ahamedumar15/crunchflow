@@ -23,7 +23,7 @@ Setup facts:
 
 ## Steps — follow exactly
 
-1. **Init.** Extract the idea text (strip a `--quick` flag if present). If `CF show --projection orchestrator` reports an active pipeline, tell the user and stop — never clobber a run (to abandon one: `CF end --status failed` then `CF reset`). Otherwise: `CF init --idea "<idea>" [--quick]`
+1. **Init.** Extract the idea text (strip a `--quick` flag if present). If `CF show --projection orchestrator` reports an active pipeline, tell the user and stop — never clobber a run (to abandon one: `CF end --status failed` then `CF reset --by "<the human's name>"`, which goes to their permission prompt). Otherwise: `CF init --idea "<idea>" [--quick]`
 
    Then, immediately: `PY "${CLAUDE_PLUGIN_ROOT}/scripts/cf_center.py" --launch` — brings the live storyboard up in the user's browser and leaves it there for the whole run, refreshing once a second as the trail grows. It exits 0 whatever happens and writes nothing but its own pidfile, so it can never cost you a run; do not wait on it or report it beyond a one-line "watching live at <url>".
 

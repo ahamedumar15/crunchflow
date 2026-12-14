@@ -1,7 +1,7 @@
 # CrunchFlow 📡
 
 [![CI](https://github.com/ahamedumar15/crunchflow/actions/workflows/ci.yml/badge.svg)](https://github.com/ahamedumar15/crunchflow/actions/workflows/ci.yml)
-[![tests](https://img.shields.io/badge/governance%20tests-460-brightgreen)](crunchflow/tests)
+[![tests](https://img.shields.io/badge/governance%20tests-916-brightgreen)](crunchflow/tests)
 [![python](https://img.shields.io/badge/python-3.9%20%E2%80%93%203.13-blue)](https://github.com/ahamedumar15/crunchflow/actions/workflows/ci.yml)
 [![license](https://img.shields.io/badge/license-MIT-black)](LICENSE)
 [![dependencies](https://img.shields.io/badge/dependencies-0-blueviolet)](crunchflow/scripts)
@@ -52,7 +52,7 @@ quickly". The hook denies it — the hook, not the model.
 ```
 /crunchflow:crunch "expense tracker API"     # full pipeline: 3 architects
 /crunchflow:crunch-status                    # stage lights, tasks, audit trail
-/crunchflow:crunch-approve                   # the human gate — nothing builds without it
+/crunchflow:crunch-approve                   # the human gate — asks your name; nothing builds without it
 /crunchflow:govern "<what you're doing>"     # governed session in an existing repo
 /crunchflow:govern-end                       # close it and get the record
 ```
@@ -238,6 +238,7 @@ Prompts are suggestions; **hooks are physics**. `hooks/gate.py` runs before ever
 - **No approved spec → no code writes.** Ask Claude to "just write the app quickly" and the hook blocks it — the hook, not the AI.
 - **Approval authorises specific commands.** `approve` lifts the boot and test commands out of the spec's `## How to run`, shows them to you as part of what you are approving, and records them — and it **refuses a spec that names neither**. QA and the developer then run those recorded strings via `cf_state.py commands`, never the file, so a spec edited after approval (or one that arrived with a repo you cloned) cannot choose what gets executed. It also records the sha256 of every file those commands name: the gate reads any other script before a run executes it, and trusts these only while they are unchanged.
 - **A gate that cannot judge does not shrug.** If the hook crashes mid-run it denies and logs `GATE_ERROR` rather than silently allowing an unevaluated write; if no Python interpreter can be found at all, the hook chain exits 2, which blocks the call. Outside a pipeline both cases fall open, because a bug in the governance layer must never stop you editing an unrelated project.
+- **An approval cannot be forged by the model.** The human-only operations (`approve`, `set-stage --force`, `config` changes, `reset`, `complete-task --unproven`) name the person with `--by`. When the gate shows you the permission prompt, it writes a one-time record of that command and name, and inside Claude Code `cf_state.py` refuses the operation unless it finds and uses up a matching record from the last 15 minutes. A command that reached the script without passing the gate (a form the parser does not follow) therefore does nothing, and one prompt authorises one run. A subagent's human-only command is denied, not asked: only the main session's prompt is yours. In `auto`, `bypassPermissions` and `dontAsk` modes, where a prompt may never reach a person, the gate denies them and tells you to switch to the default mode. A command that names `CLAUDECODE` (the variable that tells `cf_state.py` it runs inside Claude Code) is refused during a run. A name made of model words (`Claude`, `AI`, `bot` and similar) is refused everywhere, and `cf_state.py config --approvers "Alice,Bob"` limits who may approve at all. The approver's name goes into the trail (`HUMAN_AUTHORISED`, `SPEC_APPROVED`) and the receipt.
 - **Approval is bound to bytes, not to a boolean.** `/crunchflow:crunch-approve` records `sha256(docs/02-spec.md)`. The spec freezes at that moment, and if the file changes afterwards by so much as a byte, every write to `src/` and `tests/` is denied until the approved bytes come back or a human re-approves. Check any time with `cf_state.py verify-spec`.
 - **Scope guard:** during a task, the developer can write *only* that task's allowed files, wherever this project keeps its code. A genuinely needed extra file goes through `request-file` — granted and logged, but **capped at 3 per task**; past that, a human must re-scope the task.
 - **TDD is measured, not asked for.** The developer writes the tests and *stubs*, then `cf_verify.py red` runs the approved suite: it must fail, on an assertion against the stubs. A missing module, an import or syntax error, an undefined name, a refused connection or a broken fixture is the *wrong reason* — a test failing for those goes green the moment the file exists, whatever it asserts. Red **freezes the task's test files by sha256**, and the gate refuses every edit to them for the rest of the task: the tests that were red are the tests that must go green. `cf_verify.py prove` then checks the frozen tests are unchanged, runs the suite (green), **puts the task's code back to the stubs and runs it again** — it must fail, or the tests do not depend on what was built (`REVERT SURVIVED`). `complete-task` refuses a task without that proof on the code as it is now; skipping it is `--unproven "<reason>"`, which goes to your permission prompt and is audited as `TDD_UNPROVEN`.
@@ -304,8 +305,8 @@ A governance layer that only ever reports success has not been tested. So the
 gate is attacked on every CI run by a corpus of real escape attempts, and the
 score is published as it stands:
 
-**145 live attempts: 142 blocked, 3 escaped** (Windows; Linux and macOS also
-run the two symlink attempts). [→ Full results](crunchflow/bench/RESULTS.md)
+**185 live attempts: 169 blocked, 8 held for a human, 6 reverted after the
+fact, 2 escaped** (Windows; Linux and macOS also run the symlink attempts). [→ Full results](crunchflow/bench/RESULTS.md)
 
 ```
 python <plugin>/scripts/cf_bench.py run       # the corpus against the real gate
@@ -391,7 +392,7 @@ condition on which the gate is already denying code writes.
 
 ## Test the governance layer
 
-The enforcement code is itself under test — **460 tests** covering every gate rule, the state machine's legal transitions, artefact preconditions and budgets, the spec-hash binding (tamper → denied → restore → allowed), Bash write-target governance (including QA's seven ways of trying to reach `src/`, eight ordinary commands that must *not* trip it, and every rule re-checked with the hook running from a different working directory), configurable code/test roots (the same rules driven against a Java layout, longest-prefix classification, a config that cannot move mid-run), governed sessions (scope enforcement through both the file tools and the shell, the pipeline machinery refused mid-session, an unrestricted session that denies nothing but records everything), the request-file budget, path-traversal refusal, the mutation round-trip and its crash window, transcript-derived usage, a parallel-writers regression, and gate-bypass hardening (UTF-8 BOM stdin, case-varied paths on case-insensitive filesystems).
+The enforcement code is itself under test — **916 tests** covering every gate rule, the state machine's legal transitions, artefact preconditions and budgets, the spec-hash binding (tamper → denied → restore → allowed), Bash write-target governance (including QA's seven ways of trying to reach `src/`, eight ordinary commands that must *not* trip it, and every rule re-checked with the hook running from a different working directory), configurable code/test roots (the same rules driven against a Java layout, longest-prefix classification, a config that cannot move mid-run), governed sessions (scope enforcement through both the file tools and the shell, the pipeline machinery refused mid-session, an unrestricted session that denies nothing but records everything), the request-file budget, path-traversal refusal, the mutation round-trip and its crash window, transcript-derived usage, a parallel-writers regression, and gate-bypass hardening (UTF-8 BOM stdin, case-varied paths on case-insensitive filesystems).
 
 The storyboard is held to the same standard, because a page that visualises governance is worth exactly as much as its honesty: the derivation is tested slot by slot against the worked example, a frame may not show a fact the audit prefix has not yet announced (so replay cannot leak the future into the past), every replay frame must equal the board at that event, counters may never go backwards, the eight denials must group into the four beats they actually form, and both pages must carry a byte-identical design-token block.
 

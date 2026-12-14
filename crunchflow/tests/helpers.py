@@ -29,9 +29,38 @@ TAMPERED_SPEC = SPEC_BODY.replace("something measurable",
                                   "whatever the code happens to do")
 
 
-def cf(cwd, *args, check=True, stdin=None):
-    r = subprocess.run([sys.executable, CF] + list(args),
-                       cwd=cwd, capture_output=True, text=True,
+TEST_APPROVER = "Test Person"
+
+
+def human_only(args):
+    """Is this cf_state.py command line one a human must authorise (IMP-1b)?"""
+    args = list(args)
+    sub = args[0] if args else ""
+    if sub in ("approve", "reset"):
+        return True
+    if sub == "set-stage":
+        return "--force" in args
+    if sub == "config":
+        return any(a.startswith("--") and a != "--help" for a in args[1:])
+    if sub == "complete-task":
+        return any(a.startswith("--unproven") for a in args)
+    return False
+
+
+def cf(cwd, *args, check=True, stdin=None, env=None, by=TEST_APPROVER):
+    """cf_state.py as a subprocess, the way a person runs it in their own
+    terminal: CLAUDECODE is removed, so no gate prompt record is needed, and a
+    human-only command with no --by is given `by`. Tests of the prompt record
+    pass env={"CLAUDECODE": "1"}; tests of the name pass by=None."""
+    args = list(args)
+    if by and human_only(args) and not any(a == "--by" or a.startswith("--by=")
+                                           for a in args):
+        args += ["--by", by]
+    full_env = dict(os.environ)
+    full_env.pop("CLAUDECODE", None)
+    full_env.update(env or {})
+    r = subprocess.run([sys.executable, CF] + args,
+                       cwd=cwd, capture_output=True, text=True, env=full_env,
                        input=stdin if stdin is not None else "")
     if check and r.returncode != 0:
         raise AssertionError("cf_state %s failed:\n%s\n%s" % (args, r.stdout, r.stderr))

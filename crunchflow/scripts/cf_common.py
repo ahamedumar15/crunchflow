@@ -533,6 +533,10 @@ DEFAULT_CONFIG = {
     # IMP-4: "strict" makes an acceptance criterion that no test names a
     # traceability gap; "standard" reports it as a warning.
     "traceability": "standard",
+    # IMP-1b: who may pass a human-only operation. Empty = any name that is a
+    # person's (not a model's); a list = only those names. Changed only through
+    # `cf_state.py config --approvers`, itself a human-only operation.
+    "approvers": [],
 }
 TRACEABILITY_MODES = ("standard", "strict")
 
@@ -614,6 +618,10 @@ def load_config(cwd=None):
             config[field] = root
     if raw.get("traceability") in TRACEABILITY_MODES:
         config["traceability"] = raw["traceability"]
+    approvers = raw.get("approvers")
+    if isinstance(approvers, list):
+        config["approvers"] = [a.strip() for a in approvers
+                               if isinstance(a, str) and a.strip()]
     center = raw.get("command_center")
     if isinstance(center, dict):
         # `is True` on purpose: 1 and "yes" are not a human saying yes, and a
@@ -631,6 +639,77 @@ def load_config(cwd=None):
         if center.get("open_browser") is False:
             config["command_center"]["open_browser"] = False
     return config
+
+
+# --- who may pass a human-only operation (IMP-1b) ----------------------------
+# A --by name alone proves nothing - a model can type one - so it is never the
+# whole check. Inside Claude Code the operation must also find the record the
+# gate wrote when it put this command in front of the person (asks.jsonl):
+# fresh, unused, for this operation and this name. A command that reached
+# cf_state.py without passing the gate finds none. In your own terminal there
+# is no gate and no prompt; the name rules still apply.
+
+ASKS_BASENAME = "asks.jsonl"
+ASK_TTL_SECONDS = 15 * 60
+NOT_HUMAN_WORDS = {
+    "claude", "opus", "sonnet", "haiku", "fable", "gpt", "chatgpt", "gemini",
+    "copilot", "llm", "model", "assistant", "agent", "subagent", "bot", "ai",
+    "orchestrator", "developer", "qa", "system", "automation", "auto", "script",
+    "ci", "anthropic", "openai", "crunchflow", "hook", "gate", "harness"}
+
+
+def name_problem(by, approvers=None):
+    """Why `by` does not name an acceptable person, or None."""
+    if not by or not str(by).strip():
+        return ("name who is authorising it: --by \"<your name>\". Your name is "
+                "recorded in the trail")
+    words = set(re.findall(r"[a-z0-9]+", str(by).lower()))
+    model = sorted(words & NOT_HUMAN_WORDS)
+    if model:
+        return ("--by %r names a model or a tool (%s), not a person"
+                % (str(by), ", ".join(model)))
+    if approvers and str(by).strip().casefold() not in {
+            a.strip().casefold() for a in approvers}:
+        return ("--by %r is not on this project's approver list (%s). The list is "
+                "changed with 'cf_state.py config --approvers', which is itself a "
+                "human's call" % (str(by), ", ".join(approvers)))
+    return None
+
+
+def asks_path(cwd=None):
+    return os.path.join(state_dir(cwd), ASKS_BASENAME)
+
+
+def consume_ask(kind, by, cwd=None):
+    """Take one fresh, unused prompt record for `kind` and `by`; its id, or None.
+
+    A record the gate wrote for a command it could not read (kind "unknown",
+    or no readable --by) matches any operation and name: the person was shown
+    the command itself, whatever it turned out to do."""
+    path = asks_path(cwd)
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            records = [json.loads(line) for line in f if line.strip()]
+    except (OSError, ValueError):
+        return None
+    used = {r.get("consumed") for r in records if r.get("consumed")}
+    now_s = time.time()
+    want = (by or "").strip().casefold()
+    for record in reversed(records):
+        rid = record.get("id")
+        if not rid or rid in used or record.get("consumed"):
+            continue
+        if now_s - float(record.get("at") or 0) > ASK_TTL_SECONDS:
+            continue
+        if record.get("kind") not in (kind, "unknown"):
+            continue
+        named = record.get("by")
+        if named is not None and named.strip().casefold() != want:
+            continue
+        with open(path, "a", encoding="utf-8", newline="\n") as f:
+            f.write(json.dumps({"consumed": rid, "at": now_s, "kind": kind}) + "\n")
+        return rid
+    return None
 
 
 FINGERPRINT_SKIP = {"__pycache__", ".pytest_cache", ".mypy_cache", "node_modules",

@@ -11,7 +11,7 @@ Setup facts:
 
 ## Steps
 
-1. **Check the layout.** Run `CF config`. If this repo does not keep code in `src/` and tests in `tests/`, say so and offer the one-line fix (`CF config --detect`, or `--preset`, or explicit `--code-roots`). **Do not set it yourself** — the layout is the boundary the session will be held to, and choosing it is the human's call. Stop and wait if it looks wrong.
+1. **Check the layout.** Run `CF config`. If this repo does not keep code in `src/` and tests in `tests/`, say so and offer the one-line fix (`CF config --detect --by "<their name>"`, or `--preset`, or explicit `--code-roots`; a layout change is human-only and needs their name). **Do not set it yourself** — the layout is the boundary the session will be held to, and choosing it is the human's call. Stop and wait if it looks wrong.
 
 2. **Read `$ARGUMENTS`.** The quoted text is the session's intent. A `--scope` flag, if present, lists the paths you may write.
    - If no `--scope` was given, say plainly: *"No scope given — this session will audit every write but deny nothing. Want me to scope it to <the paths this change plausibly touches>?"* Suggest concrete paths from the repo, and wait for one round of confirmation. A scope you agree in advance is the whole point; a scope invented after the fact is decoration.

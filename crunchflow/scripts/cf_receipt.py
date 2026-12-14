@@ -240,6 +240,7 @@ def build(state, cwd=None, issued_at=None):
             "approved": bool(state.get("spec_approved")),
             "sha256": state.get("spec_sha256"),
             "approved_at": state.get("spec_approved_at"),
+            "approved_by": state.get("spec_approved_by"),
             "matches_at_issue": (bool(state.get("spec_sha256"))
                                  and common.spec_sha256(cwd, rel=spec_rel)
                                  == state.get("spec_sha256")),

@@ -271,10 +271,14 @@ class ProvenTDD(Fixture):
     def test_unproven_is_referred_to_the_human(self):
         for args in ("complete-task --unproven x", "complete-task --unpro x"):
             with self.subTest(args):
-                result = h.bash_gate(self.cwd, 'python "%s" %s' % (h.CF, args))
+                result = h.bash_gate(self.cwd, 'python "%s" %s' % (h.CF, args),
+                                     agent=h.MAIN)
                 self.assertEqual(h.decision(result), "ask")
-        result = h.bash_gate(self.cwd, 'python "%s" complete-task' % h.CF)
+        result = h.bash_gate(self.cwd, 'python "%s" complete-task' % h.CF, agent=h.MAIN)
         self.assertEqual(h.decision(result), "allow")
+        # from the developer it is never even asked
+        result = h.bash_gate(self.cwd, 'python "%s" complete-task --unproven x' % h.CF)
+        self.assertEqual(h.decision(result), "deny")
 
 
 class TheReceiptCarriesTheProof(Fixture):

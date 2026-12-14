@@ -22,7 +22,7 @@ Setup: resolve the Python launcher (`python`, `python3`, `py -3` — on Windows 
    - a pointer to `dashboard.html` and `.crunchflow/audit.jsonl`,
    - the receipt line `govern-end` printed: `.crunchflow/receipt.json` binds the session's scope to the trail's hash-chain head, and `cf_state.py verify-receipt` checks it.
 
-5. **Archive when asked.** `CF reset` files the state and its trail under `.crunchflow/archive/` so the next session starts clean. The audit trail is archived beside the state it explains, never discarded.
+5. **Archive when asked.** `CF reset --by "<the human's name>"` (their permission prompt, their name — ask for it, never invent one) files the state and its trail under `.crunchflow/archive/` so the next session starts clean. The audit trail is archived beside the state it explains, never discarded.
 
 ## Rules
 

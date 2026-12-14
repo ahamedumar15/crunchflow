@@ -32,16 +32,16 @@ Usage:
   python cf_state.py budgets                      # artifacts vs their budgets
   python cf_state.py config [--preset node|java|go|python] [--detect]
                             [--code-roots a,b] [--test-roots c] ...
-  python cf_state.py set-stage <stage> [--force]
+  python cf_state.py set-stage <stage> [--force --by NAME]
   python cf_state.py spec-score <n>
-  python cf_state.py approve                      # HUMAN gate - hash-binds the spec
+  python cf_state.py approve --by NAME            # HUMAN gate - hash-binds the spec
   python cf_state.py verify-spec                  # does the spec still match approval?
   python cf_state.py verify-trail [--file P]      # is the audit hash chain unbroken?
   python cf_state.py receipt                      # (re)issue the run receipt
   python cf_state.py verify-receipt [--file R] [--trail T]  # receipt vs trail vs spec
   python cf_state.py commands [--key boot|test]    # what approval authorised QA to run
   python cf_state.py start-task --id T1 --title "..." --files "src/a.py,tests/test_a.py"
-  python cf_state.py complete-task [--unproven "<reason>"]  # needs cf_verify.py prove;
+  python cf_state.py complete-task [--unproven "<reason>" --by NAME]  # needs prove;
                                                   # --unproven is a human's call
   python cf_state.py request-file <path> --reason "..."   # max 3 grants per task
   python cf_state.py qa-loop                      # increments; fails pipeline after 3
@@ -49,7 +49,13 @@ Usage:
   python cf_state.py usage [--transcript P | --from-hook]  # real token counts
   python cf_state.py log <actor> <event> [--detail "..."]
   python cf_state.py end --status done|failed     # also issues the run receipt
-  python cf_state.py reset [--force]              # archive a finished/failed run
+  python cf_state.py reset [--force] --by NAME    # archive a finished/failed run
+
+Human-only operations (approve, set-stage --force, config changes, reset,
+complete-task --unproven) name the person with --by. Inside Claude Code each
+also needs the gate's one-time record of the permission prompt it showed for
+that command (.crunchflow/asks.jsonl); a model-like name, or one missing from
+`config --approvers`, is refused everywhere.
 """
 import argparse
 import datetime
@@ -336,6 +342,8 @@ def show_config(config, source):
     paths = common.doc_paths(config)
     print("  artefacts     %s" % ", ".join(paths[k] for k in ("brief", "spec", "tasks")))
     print("  traceability  %s" % config.get("traceability", "standard"))
+    print("  approvers     %s" % (", ".join(config.get("approvers") or [])
+                                  or "any person (no list set)"))
     center = config.get("command_center") or {}
     print("  cmd center    %s" % (
         "autostart on  -> http://127.0.0.1:%d" % center.get("port", 7717)
@@ -453,7 +461,7 @@ def cmd_config(args):
     """
     layout = any([args.preset, args.detect, args.code_roots, args.test_roots,
                   args.qa_test_root, args.docs_root])
-    setting = layout or bool(args.traceability)
+    setting = layout or bool(args.traceability) or args.approvers is not None
     if not setting:
         if os.path.exists(common.config_path()):
             source = common.config_path()
@@ -484,6 +492,16 @@ def cmd_config(args):
     # switch off a dashboard somebody turned on. The same for traceability.
     config["command_center"] = dict(current["command_center"])
     config["traceability"] = args.traceability or current["traceability"]
+    config["approvers"] = list(current.get("approvers") or [])
+    if args.approvers is not None:
+        names = [n.strip() for n in args.approvers.split(",") if n.strip()]
+        if args.approvers.strip().lower() == "none":
+            names = []
+        for name in names:
+            problem = common.name_problem(name)
+            if problem:
+                sys.exit("cf_state: --approvers: %s." % problem.replace("--by", "name"))
+        config["approvers"] = names
     if args.detect:
         name, marker = detect_layout()
         if not name:
@@ -509,14 +527,17 @@ def cmd_config(args):
         report += ["  - " + problem for problem in problems]
         sys.exit(os.linesep.join(report))
 
+    who = authorise("config", args.by)
     os.makedirs(state_dir(), exist_ok=True)
     with open(common.config_path(), "w", encoding="utf-8") as f:
         json.dump(config, f, indent=2)
     if state:
+        log_authorised(state, "config", who)
         audit(state, "human", "CONFIG_SET",
-              "code=%s tests=%s qa=%s docs=%s traceability=%s"
+              "code=%s tests=%s qa=%s docs=%s traceability=%s approvers=%s"
               % (config["code_roots"], config["test_roots"],
-                 config["qa_test_root"], config["docs_root"], config["traceability"]))
+                 config["qa_test_root"], config["docs_root"], config["traceability"],
+                 config["approvers"] or "any person"))
         save(state)
     show_config(config, "written to %s" % common.config_path())
 
@@ -703,11 +724,41 @@ def cmd_budgets(_args):
               "(audited as STAGE_FORCED).")
 
 
+def authorise(kind, by):
+    """A human-only operation: the name is a person's, and inside Claude Code
+    the gate put this command in front of them (IMP-1b). Returns
+    (name, how) or exits - before anything is changed.
+
+    Called after the operation's own checks, so a refusal for some other
+    reason does not use up the person's prompt record."""
+    problem = common.name_problem(by, common.load_config().get("approvers"))
+    if problem:
+        sys.exit("cf_state: %s refused - %s." % (kind, problem))
+    if os.environ.get("CLAUDECODE"):
+        record = common.consume_ask(kind, by)
+        if not record:
+            sys.exit(
+                "cf_state: %s refused - no permission prompt was shown for it. Inside "
+                "Claude Code a human-only operation runs only after the gate has put "
+                "this exact command, with --by %r, in front of the person in the last "
+                "%d minutes; each prompt authorises one run. Run it as a plain Bash "
+                "call from the main session, in the default permission mode."
+                % (kind, by.strip(), common.ASK_TTL_SECONDS // 60))
+        return by.strip(), "permission prompt %s" % record
+    return by.strip(), "own terminal (outside Claude Code)"
+
+
+def log_authorised(state, kind, who):
+    audit(state, "human", "HUMAN_AUTHORISED", "%s by %s - %s" % (kind, who[0], who[1]))
+
+
 def cmd_set_stage(args):
     if args.stage not in STAGES:
         sys.exit("cf_state: unknown stage '%s' (valid: %s)" % (args.stage, ", ".join(STAGES)))
     state = require_pipeline()
     prev = state.get("stage", "idle")
+    if args.force:
+        log_authorised(state, "set-stage --force", authorise("set-stage --force", args.by))
     if not args.force:
         legal = TRANSITIONS.get(prev, ()) + ("failed",)
         if args.stage not in legal:
@@ -779,7 +830,7 @@ def measured_lint():
     return report if report.get("readable") else None
 
 
-def cmd_approve(_args):
+def cmd_approve(args):
     state = require_pipeline()
     if state.get("stage") != "awaiting_approval":
         sys.exit(
@@ -807,9 +858,11 @@ def cmd_approve(_args):
     if outside:
         sys.exit("cf_state: cannot approve - %s puts the build outside the governed "
                  "roots: %s. %s" % (spec, "; ".join(outside), common.LAYOUT_REMEDY))
+    who = authorise("approve", args.by)
     report = measured_lint()
     digest = common.spec_sha256(rel=spec)
     state["spec_approved"] = True
+    state["spec_approved_by"] = who[0]
     state["spec_sha256"] = digest
     state["spec_approved_at"] = now()
     state["approved_commands"] = commands
@@ -833,12 +886,13 @@ def cmd_approve(_args):
                  "; failed: " + ", ".join(failed) if failed else "")
               + ("; NFR: fail" if state["spec_lint"]["nfr"] == "fail" else "")
               + ("; SECURITY: fail" if state["spec_lint"]["security"] == "fail" else ""))
-    audit(state, "human", "SPEC_APPROVED", "%s sha256=%s" % (spec, digest))
+    log_authorised(state, "approve", who)
+    audit(state, "human", "SPEC_APPROVED", "%s sha256=%s by %s" % (spec, digest, who[0]))
     audit(state, "human", "APPROVED_COMMANDS",
           "; ".join("%s=%s" % (k, v) for k, v in sorted(commands.items())))
     audit(state, "human", "STAGE", "awaiting_approval -> planner")
     save(state)
-    print("spec approved by human (sha256 %s...). Stage -> planner." % digest[:12])
+    print("spec approved by %s (sha256 %s...). Stage -> planner." % (who[0], digest[:12]))
     print("The gate now denies code and test writes if %s changes by a single byte."
           % spec)
     if state.get("spec_lint"):
@@ -996,6 +1050,9 @@ def cmd_complete_task(args):
     reason = (args.unproven or "").strip()
     if args.unproven is not None and not reason:
         sys.exit("cf_state: --unproven needs a reason - it is recorded in the trail.")
+    if reason:
+        log_authorised(state, "complete-task --unproven",
+                       authorise("complete-task --unproven", args.by))
     if not reason:
         problem = tdd_problem(task)
         if problem:
@@ -1410,6 +1467,8 @@ def cmd_reset(args):
     if os.path.exists(mutation):
         sys.exit("cf_state: a mutation is still live - run 'python mutate.py restore' "
                  "first, then reset.")
+    log_authorised(state, "reset", authorise("reset", args.by))
+    save(state)
     archive_dir = os.path.join(state_dir(), "archive")
     os.makedirs(archive_dir, exist_ok=True)
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -1521,12 +1580,19 @@ def main():
                         "traceability gap (standard: a warning)")
     s.add_argument("--force", action="store_true",
                    help="change the layout mid-run (audited; moves the boundary a build is held to)")
+    s.add_argument("--approvers", metavar="NAMES",
+                   help="comma-separated people who may pass a human-only operation "
+                        "('none' clears the list)")
+    s.add_argument("--by", metavar="NAME",
+                   help="the person authorising it - a human-only operation")
     s.set_defaults(fn=cmd_config)
 
     s = sub.add_parser("set-stage")
     s.add_argument("stage")
     s.add_argument("--force", action="store_true",
                    help="skip transition/precondition checks (human recovery; audited)")
+    s.add_argument("--by", metavar="NAME",
+                   help="the person authorising it - a human-only operation")
     s.set_defaults(fn=cmd_set_stage)
 
     s = sub.add_parser("spec-score")
@@ -1534,6 +1600,8 @@ def main():
     s.set_defaults(fn=cmd_spec_score)
 
     s = sub.add_parser("approve")
+    s.add_argument("--by", metavar="NAME",
+                   help="the person authorising it - a human-only operation")
     s.set_defaults(fn=cmd_approve)
 
     s = sub.add_parser("verify-spec")
@@ -1568,6 +1636,8 @@ def main():
     s = sub.add_parser("complete-task")
     s.add_argument("--unproven", metavar="REASON",
                    help="complete without a TDD proof - a human's call, audited")
+    s.add_argument("--by", metavar="NAME",
+                   help="the person authorising it - a human-only operation")
     s.set_defaults(fn=cmd_complete_task)
 
     s = sub.add_parser("request-file")
@@ -1607,6 +1677,8 @@ def main():
 
     s = sub.add_parser("reset")
     s.add_argument("--force", action="store_true")
+    s.add_argument("--by", metavar="NAME",
+                   help="the person authorising it - a human-only operation")
     s.set_defaults(fn=cmd_reset)
 
     args = p.parse_args()

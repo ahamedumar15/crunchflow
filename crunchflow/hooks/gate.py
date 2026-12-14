@@ -1049,7 +1049,33 @@ CODE_LETTERS = {"python": "cm", "python3": "cm", "py": "cm", "node": "epr",
 # depth against the direct forms, not a proof against deliberate obfuscation.
 
 class HumanOnly(str):
-    """A cf_state.py operation only a human may authorise; the string names it."""
+    """A cf_state.py operation only a human may authorise; the string names it.
+
+    `kind` is the operation as cf_state.py names it when it looks for the
+    prompt record (approve, reset, set-stage --force, config,
+    complete-task --unproven, or unknown), and `by` the --by name the command
+    gives, if the gate could read one."""
+    kind = "unknown"
+    by = None
+
+
+def _human(text, kind, words):
+    action = HumanOnly(text)
+    action.kind = kind
+    action.by = _by_name(words)
+    return action
+
+
+def _by_name(words):
+    """The value of --by (or an abbreviation argparse would accept), or None."""
+    for i, word in enumerate(words):
+        name, eq, value = word.partition("=")
+        if len(name) > 2 and "--by".startswith(name):
+            if eq:
+                return value
+            if i + 1 < len(words) and not words[i + 1].startswith("-"):
+                return words[i + 1]
+    return None
 
 
 class Forbidden(str):
@@ -1114,17 +1140,18 @@ def human_only_action(script_args):
     if sub is None:
         return None
     if sub == UNKNOWN or "$" in sub or "`" in sub or XARG in sub:
-        return "run a cf_state.py command the gate cannot read"
+        return _human("run a cf_state.py command the gate cannot read", "unknown", words)
     if sub in ALWAYS_HUMAN:
-        return ALWAYS_HUMAN[sub]
+        return _human(ALWAYS_HUMAN[sub], sub, words)
     options = [w.split("=", 1)[0] for w in words if w.startswith("--")]
     if sub == "set-stage" and any(len(o) > 2 and "--force".startswith(o) for o in options):
-        return "force a stage transition"
+        return _human("force a stage transition", "set-stage --force", words)
     if sub == "config" and any(o != "--help" for o in options):
-        return "change the governed layout"
+        return _human("change the governed layout", "config", words)
     if sub == "complete-task" and any(len(o) > 2 and "--unproven".startswith(o)
                                       for o in options):
-        return "complete a task without a TDD proof"
+        return _human("complete a task without a TDD proof", "complete-task --unproven",
+                      words)
     return None
 
 
@@ -2788,7 +2815,7 @@ def _targets(command, config, bases, depth, env):
             if cf_args is not None:
                 action = human_only_action(_expanded_args(cf_args, env))
                 if action:
-                    targets.append((HumanOnly(action), "cf_state.py", frozenset(here)))
+                    targets.append((action, "cf_state.py", frozenset(here)))
             child = child_session(argv0, args)
             if child:
                 targets.append((Forbidden(child), argv0, frozenset(here)))
@@ -2903,10 +2930,66 @@ HUMAN_REASON = (
     "/crunchflow:crunch-approve and reviewed the spec).")
 
 
+# Modes in which an "ask" may not reach a person: a classifier decides it
+# (auto), or nothing asks at all (bypassPermissions, dontAsk). An approval
+# decided there is not a human's, so the human-only operations are refused and
+# the person is told to switch mode for the moment it takes to approve.
+UNATTENDED_MODES = {"auto", "bypassPermissions", "dontAsk"}
+CLAUDECODE_RE = re.compile(r"CLAUDECODE(?![A-Za-z0-9_])")
+ASKS_BASENAME = "asks.jsonl"
+_PAYLOAD = {}
+
+
+def record_asks(cwd, actions):
+    """One record per operation the human is about to be shown (IMP-1b).
+
+    cf_state.py takes one fresh, unused record for its operation and --by name
+    before it acts, so a command that reached it without passing this gate -
+    a form the parser did not follow - finds none and refuses. Written by the
+    gate, never by a model: rule 0 keeps tool calls out of .crunchflow/."""
+    folder = os.path.join(cwd, ".crunchflow")
+    try:
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, ASKS_BASENAME), "a", encoding="utf-8",
+                  newline="\n") as f:
+            for action in actions:
+                f.write(json.dumps({
+                    "id": "%016x" % random.getrandbits(64),
+                    "at": time.time(),
+                    "kind": getattr(action, "kind", "unknown"),
+                    "by": getattr(action, "by", None),
+                    "session": _PAYLOAD.get("session_id"),
+                    "action": str(action)}) + "\n")
+    except OSError:
+        pass        # no record: cf_state.py refuses, which is the safe side
+
+
 def ask_human(cwd, state, tool, actions):
     """Refer the call to the human. The gate never learns the answer: if it is
-    yes, cf_state.py records the operation itself; if no, nothing runs."""
-    what = " and ".join(actions)
+    yes, cf_state.py records the operation itself; if no, nothing runs.
+
+    Refused instead of referred when the call comes from a subagent (only the
+    main session's prompt is the person's) or when the permission mode means
+    nobody may see the prompt."""
+    what = " and ".join(str(a) for a in actions)
+    actor = actor_of(_PAYLOAD)
+    if actor.get("type"):
+        if state is not None:
+            append_audit(cwd, "BLOCKED", "%s - %s tried to %s, a human's decision"
+                         % (tool, describe_actor(actor), what), "hook(%s)" % tool.lower())
+        deny("this command would %s, which is a human's decision, and it came from "
+             "%s. Only the main session can put it in front of the person; a subagent "
+             "never runs it." % (what, describe_actor(actor)))
+    mode = _PAYLOAD.get("permission_mode")
+    if mode in UNATTENDED_MODES:
+        if state is not None:
+            append_audit(cwd, "BLOCKED", "%s - refused to %s in permission mode '%s'"
+                         % (tool, what, mode), "hook(%s)" % tool.lower())
+        deny("this command would %s, which is a human's decision, and the session is "
+             "in '%s' mode, where the permission prompt may never reach a person. "
+             "Switch to the default permission mode (Shift+Tab, or /permissions) and "
+             "run it again." % (what, mode))
+    record_asks(cwd, actions)
     if state is not None:
         append_audit(cwd, "HUMAN_CONFIRMATION", "%s - asked the human to authorise: %s"
                      % (tool, what), "hook(%s)" % tool.lower())
@@ -2975,7 +3058,8 @@ def powershell(cwd, state, command):
                 refuse_bypass(cwd, "PowerShell", "python", why)
         if names_cf_state:
             for i, word in enumerate(words):
-                if word in ALWAYS_HUMAN or word in ("set-stage", "config"):
+                if word in ALWAYS_HUMAN or word in ("set-stage", "config",
+                                                    "complete-task"):
                     action = human_only_action(words[i:])
                     if action and action not in human:
                         human.append(action)
@@ -3017,6 +3101,8 @@ def main():
     tool = data.get("tool_name", "")
     tool_input = data.get("tool_input") or {}
     who = actor_of(data)
+    global _PAYLOAD
+    _PAYLOAD = data
     global _PAYLOAD_CWD
     cwd = data.get("cwd") or os.getcwd()
     _PAYLOAD_CWD = cwd
@@ -3027,6 +3113,13 @@ def main():
     if state and state.get("pipeline_active"):
         record_transcript(cwd, data)
     integrity_checkpoint(cwd, state)
+
+    if tool in ("Bash", "PowerShell") and state is not None \
+            and CLAUDECODE_RE.search(tool_input.get("command") or ""):
+        refuse_bypass(cwd, tool, "CLAUDECODE",
+                      "it names CLAUDECODE, the variable cf_state.py reads to know it "
+                      "runs inside Claude Code and must find the gate's prompt record. "
+                      "Clearing it would make a tool call look like your own terminal")
 
     if tool == "Bash":
         command = tool_input.get("command") or ""
@@ -3042,7 +3135,7 @@ def main():
                 continue
             if isinstance(raw_path, HumanOnly):
                 if str(raw_path) not in human:
-                    human.append(str(raw_path))
+                    human.append(raw_path)
                 continue
             if isinstance(raw_path, Opaque):
                 if governing(state):
