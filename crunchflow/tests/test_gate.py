@@ -631,7 +631,9 @@ class GateTest(unittest.TestCase):
                         "echo -e 'rm s\\x72c/app.py' | bash"):
             r = bash_gate(self.cwd, command)
             self.assertEqual(decision(r), "deny", command)
-            self.assertIn("cannot read", r.stdout, command)
+            # A download piped into a shell is refused before it is read at all.
+            self.assertTrue("cannot read" in r.stdout
+                            or "downloaded program" in r.stdout, command)
         self.assertIn("program unreadable",
                       " ".join(e.get("detail", "") for e in audit_entries(self.cwd)))
 

@@ -100,6 +100,9 @@ model only gets to hear the answer.
 | A change a program makes from inside its own process is judged and undone | `hooks/integrity.py` after every shell command (PostToolUse and PostToolUseFailure), before every tool call and at Stop/SubagentStop: each change to a source file or pipeline document since the last checkpoint is judged by `gate.evaluate`; a refused one is restored or quarantined and recorded as BLOCKED (IMP-16) | `tests/test_integrity.py` |
 | During the developer stage, only the developer agent writes code and tests | `gate.py` rule 4b: the call must carry `agent_type` `crunchflow:crunchflow-developer` **and** an `agent_id` (a subagent); the main session, any other subagent, a project agent with the bare name and a `claude --agent` session are refused. The integrity check applies it to what a shell command changed (IMP-12, W7) - see "Who is acting" | `tests/test_agent_identity.py` |
 | During the QA stage, only the QA agent writes QA's own tests and the QA report | `gate.py` rule 6b and rule 2b, the same identity test for `crunchflow:crunchflow-qa` (IMP-12) | `test_nobody_else_writes_qa_s_tests`, `test_nobody_else_writes_qa_s_verdict` |
+| In a CrunchFlow project, commands that cannot be undone are denied: recursive deletes of the filesystem, home, the project, `.git` or outside the project; force push; `gh pr merge`; SQL DROP/TRUNCATE to a database client; a download piped into a shell; skipping git hooks; infrastructure teardown | `gate.py` `command_risks`, per command the shell would run, in nested shells too; PowerShell by statement | `tests/test_risky_commands.py` |
+| Push, pull-request and release actions, deploys, publishes, `reset --hard`, `clean -f`, `branch -D` go to the person's permission prompt, with no prompt record an approval could use | `gate.py` `ask_first` | `test_a_push_asks_the_human_first`, `test_asking_first_leaves_no_record_an_approval_could_use` |
+| Secret files (`.env`, keys, credentials) are never read or written by the model | `gate.py` `is_secret`, on `Read`/`Grep` (hooked for this alone), the write tools, Bash words, write targets and inline code, PowerShell words | `test_reading_a_secret_file_is_denied`, `test_writing_a_secret_file_is_denied` |
 | A `cd dir && <write>` is judged where the write lands, and only there | `gate.py` `_chain_start` - the provable `&&` case; any doubt keeps every reading (W9b) | `test_a_cd_and_chain_writes_inside_the_root`, `test_a_cd_that_may_not_have_happened_keeps_the_root_reading` |
 
 ### Who is acting (IMP-12)
@@ -343,6 +346,21 @@ asked; one that mentions them in passing is. The lint checks that the section
 holds criteria, not that they are the right ones - that is the Judge's and
 the human's call at the gate. An audit command is only as good as the tool it
 runs, and runs as the same user as the agents.
+
+**16. The destructive-command and secret-file rules read the command, not
+what it does.** They judge the words the shell would run, so they catch the
+direct forms - `rm -rf ~`, `git push --force`, `cat .env`, `curl ... | sh`,
+`psql -c "DROP TABLE ..."` - in pipes, chains, `bash -c` and substitutions.
+They do not see what a program does from inside: a script that deletes the
+home folder, a test that loads `.env`, `docker compose` reading its env file,
+a migration that drops a table, a path built at run time. A Grep over a
+directory reads whatever is in it, `.env` included, unless the search tool
+skips hidden or ignored files. The names are a fixed list: a secret stored
+as `config/prod.yaml` is not recognised, and `*.key` counts even when it is
+not one. Naming a secret file at all is refused, so `git rm --cached .env`
+and `docker run --env-file .env` are the person's to run. And a recursive
+delete inside the project (`rm -rf build`) is allowed: the write rules judge
+it like any other write.
 
 ## Escape benchmark
 

@@ -26,6 +26,12 @@ Rules (top-down, one implementation shared by the file tools and Bash):
   5. Developer: only the current task's allowed_files         -> DENY out of scope
   5b. Proven TDD: a test file frozen at red (cf_verify.py red) -> DENY
   6. QA: never writes code, own tests go in the QA root only  -> DENY
+  R. In any CrunchFlow project, run or no run: a command that
+     cannot be undone (rm -rf ~, force push, gh pr merge, SQL
+     DROP, curl | sh, --no-verify, terraform destroy)          -> DENY
+     push, deploy, publish, reset --hard, clean -f, branch -D -> ASK
+     a secret file (.env, *.pem, *.key, id_rsa ...) read or
+     written by Read, Grep, the write tools, Bash, PowerShell -> DENY
   7. Everything else                                          -> ALLOW (+ audit log)
 
 Which paths count as code, tests, QA tests and docs comes from
@@ -54,6 +60,7 @@ referee would fail the whole governance layer open.
 Exit contract: JSON permissionDecision on stdout, exit 0.
 """
 import datetime
+import fnmatch
 import hashlib
 import json
 import os
@@ -62,6 +69,7 @@ import random
 import re
 import shlex
 import sys
+import tempfile
 import time
 
 ALLOW, DENY = "allow", "deny"
@@ -1193,6 +1201,392 @@ def child_session(argv0, args):
     if argv0 in CLAUDE_RUNNERS and any("claude-code" in a.lower() for a in args):
         return "it starts another Claude Code session"
     return None
+
+
+# --- destructive commands, outward-facing commands, secret files -------------
+# In a CrunchFlow project (one with .crunchflow/state.json) three more things
+# are a person's call, whatever the stage and whoever the agent:
+#
+#   * what cannot be got back - a recursive delete of the filesystem, the home
+#     folder, the project, .git or anything outside the project but the temp
+#     folder; a force push; a merge from the command line; SQL DROP and
+#     TRUNCATE; a download piped into a shell; skipping git hooks; tearing
+#     down infrastructure - is DENIED: the person runs it themselves;
+#   * what leaves this machine or throws work away - push, pull-request and
+#     release actions, deploys, package publishes, git reset --hard, git
+#     clean -f, git branch -D - is ASKED: the person sees the prompt;
+#   * secret files (.env, keys, credentials) are never read or written by
+#     the model, through any tool.
+#
+# Like the write-target analysis these are judged per command, from the words
+# the shell would run, so `git commit -m "drop table"` is not a DROP and
+# `echo rm -rf /` deletes nothing. Defence in depth, not a proof: a command
+# assembled at run time, or a program that does any of this from inside,
+# still gets past.
+
+class Destructive(str):
+    """A command that destroys what cannot be got back; the string says what."""
+
+
+class Outward(str):
+    """A command that leaves this machine or throws work away: asked first."""
+
+
+class Secret(str):
+    """A command or tool call that reads or writes a secret file it names."""
+
+
+SECRET_PATTERNS = (".env", ".env.*", "*.env", "*.pem", "*.key", "*.pfx", "*.p12", "*.jks",
+                   "*.keystore", "*.kdbx", "id_rsa", "id_rsa.*", "id_dsa", "id_dsa.*",
+                   "id_ecdsa", "id_ecdsa.*", "id_ed25519", "id_ed25519.*", ".netrc", "_netrc",
+                   ".git-credentials", ".npmrc", ".pypirc", "credentials.json",
+                   ".credentials.json", "secrets.json", "*.secrets.json", "secrets.yaml",
+                   "secrets.yml")
+SECRET_TEMPLATES = (".env.example", ".env.sample", ".env.template", ".env.dist",
+                    "*.example", "*.sample", "*.template", "*.pub")
+SECRET_PATHS = {(".aws", "credentials"), (".docker", "config.json"), (".kube", "config")}
+# What a glob must reach, and must not, to count as aimed at secrets: `.env*`
+# and `*.{pem,key}` are; `*` and `*.json` match everything else too.
+SECRET_SAMPLES = (".env", ".env.local", ".env.production", "prod.env", "server.pem",
+                  "tls.key", "id_rsa", "id_ed25519", "credentials.json", "secrets.json",
+                  ".npmrc", ".git-credentials", "cert.pfx")
+PLAIN_SAMPLES = ("app.py", "package.json", "README.md", "config.yaml", "index.js",
+                 "notes.txt", "Makefile")
+SECRET_TEXT_RE = re.compile(
+    r"""(?:^|[\s'"`/\\=@:(,<])([\w.-]*\.env(?:\.[\w-]+)*|[\w.-]+\.(?:pem|key|pfx|p12)"""
+    r"""|id_(?:rsa|dsa|ecdsa|ed25519)|\.netrc|\.git-credentials|\.npmrc|\.pypirc"""
+    r"""|\.?credentials\.json|secrets\.json)(?=$|[\s'"`;|&),\]])""")
+NAMES_ONLY = {"echo", "printf", "ls", "dir", "test", "[", "write-host", "write-output"}
+INPUT_REDIRECT_RE = re.compile(
+    r"""(?:^|[\s;&|(])\d*<(?![<(&])\s*("[^"]*"|'[^']*'|[^\s;&|<>()]+)""")
+GLOB_CHARS = set("*?[{")
+
+
+def is_secret(path):
+    """Does this path name a secret file (by its name, or .aws/credentials and
+    the like)? Templates and public keys do not count."""
+    norm = (path or "").replace("\\", "/").rstrip("/")
+    name = norm.rsplit("/", 1)[-1].lower()
+    if not name or any(_fn(name, p) for p in SECRET_TEMPLATES):
+        return False
+    if any(_fn(name, p) for p in SECRET_PATTERNS):
+        return True
+    parts = [p.lower() for p in norm.split("/")]
+    return len(parts) >= 2 and (parts[-2], parts[-1]) in SECRET_PATHS
+
+
+def _fn(name, pattern):
+    return fnmatch.fnmatchcase(name, pattern)
+
+
+def glob_aims_at_secrets(pattern):
+    """Is this glob (a shell word, or Grep's glob) aimed at secret files?"""
+    base = (pattern or "").replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+    if not base or not GLOB_CHARS & set(base):
+        return False
+    for alt in _braces(base) or [base]:
+        if alt in ("*", "*.*", "**") or not alt:
+            continue
+        if any(_fn(s.lower(), alt.lower()) for s in SECRET_SAMPLES) and \
+                not any(_fn(s.lower(), alt.lower()) for s in PLAIN_SAMPLES):
+            return True
+    return False
+
+
+def _secret_in_word(word):
+    """The secret file a command word names, or None: the word itself, or a
+    piece of it (--env-file=.env, HEAD:.env, @secrets.json)."""
+    for piece in [word] + re.split(r"[=:@,]", word):
+        if piece and (is_secret(piece) or glob_aims_at_secrets(piece)):
+            return piece
+    return None
+
+
+def secret_in_text(text):
+    """The first secret file a program's text names, or None."""
+    for match in SECRET_TEXT_RE.finditer(text or ""):
+        if is_secret(match.group(1)):
+            return match.group(1)
+    return None
+
+
+def _temp_roots():
+    roots = set()
+    for value in (os.environ.get("TMPDIR"), os.environ.get("TEMP"), os.environ.get("TMP")):
+        if value:
+            roots.add(os.path.abspath(value))
+    try:
+        roots.add(os.path.abspath(tempfile.gettempdir()))
+    except Exception:  # noqa: BLE001 - no temp folder is no exemption
+        pass
+    return roots
+
+
+DRIVE_RE = re.compile(r"^[A-Za-z]:(?:[\\/]|$)")
+
+
+def _is_root(path):
+    return path in ("/", "\\") or bool(re.fullmatch(r"[A-Za-z]:[\\/]?", path)) \
+        or os.path.dirname(path) == path
+
+
+def _rm_danger(value, base, project):
+    """Why deleting `value` (recursively, from directory `base`) cannot be got
+    back, or None. `project` is the project's absolute path."""
+    if value == UNKNOWN or base == UNKNOWN and not (value.startswith("/") or
+                                                    DRIVE_RE.match(value)):
+        return "a path the gate cannot resolve - name it literally"
+    v = value.replace("\\", "/")
+    if v == "*" or v.endswith("/*"):
+        v = v[:-1]
+        v = v if v == "/" else (v.rstrip("/") or ".")
+    if v.startswith(("/tmp/", "/var/tmp/")) and ".." not in v.split("/"):
+        return None
+    absolute = v.startswith("/") or bool(DRIVE_RE.match(v))
+    if not absolute and base and (base.startswith("/") or DRIVE_RE.match(base)):
+        v, absolute = posixpath.join(base.replace("\\", "/"), v), True
+    if not absolute:
+        rel = posixpath.normpath(posixpath.join(base or ".", v))
+        if rel == ".." or rel.startswith("../"):
+            return "a path that climbs out of the project"
+    if _is_root(v if absolute else "x"):
+        return "the whole filesystem"
+    if absolute and DRIVE_RE.match(v) and not os.path.isabs(v):
+        return "a folder outside the project"           # a Windows path, not on Windows
+    full = os.path.abspath(v if absolute else os.path.join(project, *rel.split("/")))
+    if _is_root(full):
+        return "the whole filesystem"
+    project = os.path.abspath(project)
+    if _rel_within(full, project) is not None:
+        return "the project itself" if os.path.normcase(full) == os.path.normcase(project) \
+            else "a folder that holds the project"
+    home = os.path.expanduser("~")
+    if home != "~" and _rel_within(full, os.path.abspath(home)) is not None:
+        return "the home folder"
+    inside = _rel_within(project, full)
+    if inside is None:
+        if any(_rel_within(t, full) not in (None, ".") for t in _temp_roots()):
+            return None
+        return "a folder outside the project"
+    if inside.split("/")[0].lower() == ".git":
+        return "the repository's history (.git)"
+    return None
+
+
+def _recursive_rm_targets(argv0, args):
+    """The targets of a recursive delete, or None if this is not one."""
+    if argv0 == "rm":
+        recursive, targets, ended = False, [], False
+        for a in args:
+            if ended or not a.startswith("-") or a == "-":
+                targets.append(a)
+            elif a == "--":
+                ended = True
+            elif a.startswith("--"):
+                recursive = recursive or a == "--recursive"
+            elif "r" in a or "R" in a:
+                recursive = True
+        return targets if recursive else None
+    if argv0 in ("remove-item", "ri", "del", "erase", "rd", "rmdir"):
+        lowered = [a.lower() for a in args]
+        if not any(a == "/s" or (a.startswith("-r") and "-recurse".startswith(a))
+                   for a in lowered):
+            return None
+        targets, skip = [], False
+        for a in args:
+            if skip:
+                skip = False
+            elif a.lower() in ("-filter", "-include", "-exclude"):
+                skip = True
+            elif not a.startswith("-") and not re.fullmatch(r"/[A-Za-z]", a):
+                targets.append(a)
+        return targets
+    return None
+
+
+SQL_CLIENTS = {"psql", "mysql", "mariadb", "sqlite3", "sqlcmd", "duckdb", "clickhouse-client",
+               "cockroach", "mongosh", "mongo", "snowsql", "osql", "isql"}
+SQL_DESTROY_RE = re.compile(r"\b(?:drop\s+(?:database|schema|table)\b|truncate\s+(?:table\s+)?"
+                            r"""[\w"`\[]|dropDatabase\s*\()""", re.IGNORECASE)
+DOWNLOADERS = {"curl", "wget", "iwr", "irm", "invoke-webrequest", "invoke-restmethod", "http",
+               "https", "xh"}
+SUBST_DOWNLOAD_RE = re.compile(r"(?:\$\(|<\(|`)\s*(?:curl|wget|iwr|irm)\b", re.IGNORECASE)
+PS_DOWNLOAD_RE = re.compile(
+    r"\b(?:iwr|irm|curl|wget|invoke-webrequest|invoke-restmethod)\b[^;\n]*\|\s*"
+    r"(?:iex|invoke-expression)\b|\b(?:iex|invoke-expression)\b[^;\n]*\b(?:iwr|irm|"
+    r"invoke-webrequest|invoke-restmethod|downloadstring)\b", re.IGNORECASE)
+# (program, its first word): what it would do. A program with None asks for
+# every use ("vercel" alone deploys).
+TEARDOWN = {"terraform": {"destroy"}, "tofu": {"destroy"}, "pulumi": {"destroy"},
+            "cdk": {"destroy"}, "azd": {"down"}, "kubectl": {"delete"},
+            "helm": {"uninstall", "delete"}, "vercel": {"rm", "remove"},
+            "fly": {"destroy"}, "flyctl": {"destroy"}}
+OUTWARD = {"npm": {"publish", "unpublish", "deprecate"}, "pnpm": {"publish"},
+           "yarn": {"publish"}, "bun": {"publish"}, "twine": {"upload"},
+           "cargo": {"publish"}, "gem": {"push"}, "poetry": {"publish"},
+           "uv": {"publish"}, "flit": {"publish"}, "hatch": {"publish"},
+           "docker": {"push"}, "podman": {"push"}, "netlify": {"deploy"},
+           "fly": {"deploy"}, "flyctl": {"deploy"}, "firebase": {"deploy"},
+           "wrangler": {"deploy", "publish"}, "azd": {"up", "deploy", "provision"},
+           "terraform": {"apply"}, "tofu": {"apply"}, "pulumi": {"up"},
+           "cdk": {"deploy"}, "kubectl": {"apply", "create", "replace"},
+           "helm": {"install", "upgrade"}, "serverless": {"deploy"}, "sls": {"deploy"},
+           "railway": {"up"}}
+GH_DENY = {("pr", "merge"): "merge a pull request - a person merges",
+           ("repo", "delete"): "delete a GitHub repository"}
+GH_ASK = {"pr": {"create", "edit", "close", "comment", "review", "ready", "reopen"},
+          "release": {"create", "edit", "upload", "delete"},
+          "issue": {"create", "edit", "close", "comment", "delete", "reopen"},
+          "repo": {"create", "edit", "archive", "rename"}}
+
+
+def _git_risk(args):
+    i, global_args = 0, []
+    while i < len(args) and args[i].startswith("-"):
+        if args[i] in ("-C", "-c", "--git-dir", "--work-tree", "--namespace") \
+                and i + 1 < len(args):
+            global_args += args[i:i + 2]
+            i += 2
+        else:
+            global_args.append(args[i])
+            i += 1
+    if any("core.hookspath" in a.lower() for a in global_args):
+        return Destructive("point git at other hooks, which skips the repository's own")
+    if i >= len(args):
+        return None
+    sub, rest = args[i].lower(), args[i + 1:]
+    shorts = "".join(a[1:] for a in rest if a.startswith("-") and not a.startswith("--"))
+    plain = [a for a in rest if not a.startswith("-")]
+    if "--no-verify" in rest or (sub == "commit" and "n" in shorts):
+        return Destructive("skip the repository's git hooks (--no-verify)")
+    if sub == "config" and plain and plain[0].lower() == "core.hookspath" and len(plain) > 1:
+        return Destructive("point git at other hooks, which skips the repository's own")
+    if sub == "push":
+        if "f" in shorts or any(a in ("--force", "--mirror") or a.startswith(
+                ("--force-with-lease", "--force=")) for a in rest) \
+                or any(a.startswith("+") for a in plain):
+            return Destructive("force push, rewriting the remote's history")
+        return Outward("push to a remote")
+    if sub == "reset" and "--hard" in rest:
+        return Outward("throw away uncommitted work (git reset --hard)")
+    if sub == "clean" and ("f" in shorts or "--force" in rest) \
+            and not ("n" in shorts or "--dry-run" in rest):
+        return Outward("delete untracked files (git clean)")
+    if sub == "branch" and ("D" in shorts or ("--delete" in rest or "d" in shorts)
+                            and ("--force" in rest or "f" in shorts)):
+        return Outward("force-delete a branch (git branch -D)")
+    return None
+
+
+def _tool_risk(argv0, args):
+    """Destructive or Outward for a deploy, publish, GitHub or cloud command."""
+    plain = [a for a in args if not a.startswith("-")]
+    first = plain[0].lower() if plain else None
+    if argv0 == "gh" and len(plain) >= 2:
+        pair = (plain[0].lower(), plain[1].lower())
+        if pair in GH_DENY:
+            return Destructive(GH_DENY[pair])
+        if pair[1] in GH_ASK.get(pair[0], ()):
+            return Outward("act on GitHub (gh %s %s)" % pair)
+    if argv0 == "gh" and first == "api":
+        methods = [args[i + 1].upper() for i, a in enumerate(args[:-1])
+                   if a in ("-X", "--method")] + [a.split("=", 1)[1].upper() for a in args
+                                                  if a.startswith("--method=")]
+        if any(m != "GET" for m in methods) or (not methods and any(
+                a in ("-f", "-F", "--field", "--raw-field", "--input") for a in args)):
+            return Outward("write through the GitHub API")
+    if argv0 in ("terraform", "tofu") and first == "apply" and "-destroy" in args:
+        return Destructive("tear down infrastructure (%s apply -destroy)" % argv0)
+    if first in TEARDOWN.get(argv0, ()):
+        return Destructive("tear down deployed resources (%s %s)" % (argv0, first))
+    if argv0 in ("az", "gcloud") and "delete" in [p.lower() for p in plain]:
+        return Destructive("delete cloud resources (%s ... delete)" % argv0)
+    if argv0 == "vercel" and (first in (None, "deploy", "promote", "alias") or "--prod" in args):
+        return Outward("deploy (vercel)")
+    if argv0 in ("az", "gcloud") and any(p.lower() in ("deploy", "deployment") for p in plain) \
+            and not any(p.lower() in ("list", "show", "describe") for p in plain):
+        return Outward("deploy (%s)" % argv0)
+    if argv0 == "dotnet" and plain[:2] == ["nuget", "push"]:
+        return Outward("publish a package (dotnet nuget push)")
+    if first in OUTWARD.get(argv0, ()):
+        return Outward("%s (%s %s)" % ("publish a package" if first in (
+            "publish", "upload", "push", "unpublish", "deprecate") else "deploy",
+            argv0, first))
+    if argv0.startswith("mkfs") or (argv0 == "dd" and any(
+            a.startswith("of=/dev/") and a != "of=/dev/null" for a in args)):
+        return Destructive("overwrite a disk")
+    return None
+
+
+def command_risks(argv0, args, segment, body, fed, env, here):
+    """[Destructive | Outward | Secret] for one command the shell would run.
+
+    `segment` is its text, `body` its heredoc, `fed` what the command before
+    it in a pipe was (see _targets), `here` the directories it could run in.
+    """
+    out = []
+    project = env.get(PROJECT) or os.getcwd()
+    targets = _recursive_rm_targets(argv0, args)
+    for word in targets or ():
+        for value in expand(word, env):
+            for base in sorted(here):
+                why = _rm_danger(value, base, project)
+                if why:
+                    out.append(Destructive("recursively delete %s (%s)" % (why, word)))
+                    break
+            else:
+                continue
+            break
+    if argv0 == "git":
+        risk = _git_risk(args)
+        if risk:
+            out.append(risk)
+    else:
+        risk = _tool_risk(argv0, args)
+        if risk:
+            out.append(risk)
+
+    runs_code = argv0 in SHELLS or argv0 in INLINE_CODE or argv0 in (
+        "eval", "source", ".", "iex", "invoke-expression", "pwsh", "powershell")
+    if runs_code and SUBST_DOWNLOAD_RE.search(segment):
+        out.append(Destructive("run a downloaded program without reading it"))
+    if fed is not None and runs_code and _argv(fed[0])[0] in DOWNLOADERS \
+            and _reads_program_from_stdin(argv0, args) and body is None:
+        out.append(Destructive("run a downloaded program without reading it (%s | %s)"
+                               % (_argv(fed[0])[0], argv0)))
+
+    code = []
+    if argv0 in INLINE_CODE and (any(a in ("-c", "-e") for a in args)
+                                 or _has_code_flag(argv0, args)):
+        code.append(" ".join(args))
+    if body is not None and (argv0 in INLINE_CODE or argv0 in SQL_CLIENTS):
+        code.append(body)
+    if argv0 in SQL_CLIENTS:
+        code.append(" ".join(args))
+        if fed is not None:
+            code.extend(t for t in _stdin_program(segment, fed, env) if t != UNKNOWN)
+    if any(SQL_DESTROY_RE.search(text) for text in code) and (
+            argv0 in SQL_CLIENTS or argv0 in INLINE_CODE):
+        out.append(Destructive("drop or truncate database data (SQL DROP / TRUNCATE)"))
+
+    if argv0 not in NAMES_ONLY:
+        for word in args:
+            values = expand(word, env) if "$" in word or word.startswith("~") else {word}
+            hit = next((s for s in (_secret_in_word(v) for v in values if v != UNKNOWN)
+                        if s), None)
+            if hit:
+                out.append(Secret(hit))
+                break
+        for text in code:
+            hit = secret_in_text(text)
+            if hit:
+                out.append(Secret(hit))
+                break
+    for match in INPUT_REDIRECT_RE.finditer(segment):
+        name = _unquote(match.group(1)).strip("'\"")
+        if _secret_in_word(name):
+            out.append(Secret(name))
+    return out
 VALUE_LETTERS = {"python": "WXQ", "python3": "WXQ", "py": "WXQ", "perl": "".join(sorted(
     set("MmIdDFxlC0"))), "ruby": "IrCEFKTWx"}
 SCRIPT_LANGS = ("python", "node", "perl", "ruby", "php")
@@ -2697,6 +3091,8 @@ def _targets(command, config, bases, depth, env):
         for argv0, args in commands:
             raw = tokens[len(tokens) - len(args) - 1] if len(args) < len(tokens) else ""
             plain = [a for a in args if not a.startswith("-")]
+            for risk in command_risks(argv0, args, segment, body, fed, env, here):
+                targets.append((risk, argv0, frozenset(here)))
 
             if argv0 in ("cd", "pushd", "chdir"):
                 dest = _cd_destination(args)
@@ -3005,6 +3401,44 @@ def refuse_bypass(cwd, tool, construct, why):
          "loads the plugin's own modules would get round both." % why)
 
 
+def refuse_risky(cwd, tool, construct, risk):
+    """Deny a destructive command or a secret file, and log it."""
+    if isinstance(risk, Secret):
+        append_audit(cwd, "BLOCKED", "%s %s - secret file %s" % (tool, construct, risk),
+                     "hook(%s)" % tool.lower())
+        deny("this touches '%s', a secret file. In a CrunchFlow project the model never "
+             "reads or writes secrets (.env files, keys, credentials). Work from a "
+             "template such as .env.example, or ask the person to do this part."
+             % risk)
+    append_audit(cwd, "BLOCKED", "%s %s - destructive: %s" % (tool, construct, risk),
+                 "hook(%s)" % tool.lower())
+    deny("this command would %s. That cannot be undone, so in a CrunchFlow project the "
+         "model never runs it. If it is really needed, the person runs it in their own "
+         "terminal." % risk)
+
+
+def ask_first(cwd, tool, actions):
+    """Refer an outward-facing command to the person. No prompt record is
+    written: that record authorises cf_state.py operations, never these."""
+    what = " and ".join(actions)
+    append_audit(cwd, "HUMAN_CONFIRMATION", "%s - asked the human first: %s" % (tool, what),
+                 "hook(%s)" % tool.lower())
+    decide("ask", "CrunchFlow gate: this command would %s. That leaves this machine or "
+           "throws work away, so the person decides. Allow it only if you meant it."
+           % what)
+
+
+def read_secret(tool, tool_input):
+    """The secret file a Read or Grep call would read, or None."""
+    path = tool_input.get("file_path") or tool_input.get("path") or ""
+    if is_secret(path):
+        return path
+    glob = tool_input.get("glob") or ""
+    if tool == "Grep" and glob and (is_secret(glob) or glob_aims_at_secrets(glob)):
+        return glob
+    return None
+
+
 PS_SPLIT_RE = re.compile(r"\r?\n|;|\|\||&&|\|")
 
 
@@ -3040,10 +3474,21 @@ def powershell(cwd, state, command):
              "Bash tool, whose commands the gate can check.")
     statements = [s for s in PS_SPLIT_RE.split(command) if s.strip()]
     names_cf_state = CF_STATE_MODULE in command.lower()
-    human = []
+    human, outward = [], []
+    if state is not None and PS_DOWNLOAD_RE.search(command):
+        refuse_risky(cwd, "PowerShell", "iex", Destructive(
+            "run a downloaded program without reading it"))
     for statement in statements:
         words = _ps_words(statement)
         names = [_ps_name(w) for w in words]
+        if state is not None and words:
+            for risk in command_risks(names[0], words[1:], statement, None, None,
+                                      {PROJECT: cwd}, {""}):
+                if isinstance(risk, Outward):
+                    if risk not in outward:
+                        outward.append(risk)
+                else:
+                    refuse_risky(cwd, "PowerShell", names[0], risk)
         for i, name in enumerate(names):
             if name in CLAUDE_CLIS and state is not None:
                 why = child_session(name, words[i + 1:])
@@ -3065,6 +3510,8 @@ def powershell(cwd, state, command):
                         human.append(action)
     if human:
         ask_human(cwd, state, "PowerShell", human)
+    if outward:
+        ask_first(cwd, "PowerShell", outward)
     allow()
 
 
@@ -3106,6 +3553,14 @@ def main():
     global _PAYLOAD_CWD
     cwd = data.get("cwd") or os.getcwd()
     _PAYLOAD_CWD = cwd
+    if tool in ("Read", "Grep"):
+        # Reads only meet the secret-file rule: never the write rules, the
+        # transcript or the integrity check, so a read costs one stat.
+        if os.path.isfile(os.path.join(cwd, ".crunchflow", "state.json")):
+            secret = read_secret(tool, tool_input)
+            if secret:
+                refuse_risky(cwd, tool, "read", Secret(secret))
+        allow()
     global _CASE_INSENSITIVE
     _CASE_INSENSITIVE = case_insensitive_fs(cwd)
     state = load_state(cwd)
@@ -3126,9 +3581,19 @@ def main():
         trusted = {}
         for rel, sha in ((state or {}).get("approved_scripts") or {}).items():
             trusted[casekey(rel)] = sha
-        human = []
+        human, outward = [], []
         for raw_path, construct, bases in bash_write_targets(command, config, project=cwd,
                                                              trusted=trusted):
+            if isinstance(raw_path, (Destructive, Secret)):
+                if state is not None:
+                    refuse_risky(cwd, "Bash", construct, raw_path)
+                continue
+            if isinstance(raw_path, Outward):
+                if state is not None and raw_path not in outward:
+                    outward.append(raw_path)
+                continue
+            if state is not None and type(raw_path) is str and is_secret(raw_path):
+                refuse_risky(cwd, "Bash", construct, Secret(raw_path))
             if isinstance(raw_path, Forbidden):
                 if state is not None:
                     refuse_bypass(cwd, "Bash", construct, raw_path)
@@ -3207,12 +3672,16 @@ def main():
                     append_audit(cwd, event, detail, actor)
         if human:
             ask_human(cwd, state, "Bash", human)
+        if outward:
+            ask_first(cwd, "Bash", outward)
         allow()
 
     if tool == "PowerShell":
         powershell(cwd, state, tool_input.get("command") or "")
 
     file_path = tool_input.get("file_path") or tool_input.get("notebook_path") or ""
+    if state is not None and is_secret(file_path):
+        refuse_risky(cwd, tool, "write", Secret(file_path))
     resolved = to_rel(file_path, cwd)
     if resolved is None:
         allow()
