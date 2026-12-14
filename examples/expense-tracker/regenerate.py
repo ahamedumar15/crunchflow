@@ -118,7 +118,7 @@ def main():
             print("  " + cf("request-file", "src/dates.py", "--reason",
                             "inclusive date-bound parsing is shared by list and totals"))
             expect(write("src/dates.py"), "allow", "T3 writes src/dates.py (granted)")
-        cf("complete-task")
+        cf("complete-task", "--unproven", "illustrative run: no code is executed")
 
     print("\nQA - the examiner cannot touch the exam:")
     cf("set-stage", "qa")
@@ -134,7 +134,7 @@ def main():
     cf("set-stage", "developer")
     cf("start-task", "--id", "T3", "--title", TASKS[2][1], "--files", TASKS[2][2])
     expect(write("src/store.py"), "allow", "T3 fixes src/store.py")
-    cf("complete-task")
+    cf("complete-task", "--unproven", "illustrative run: no code is executed")
     cf("set-stage", "qa")
     cf("log", "qa", "VERDICT", "--detail", "PASS - 19 passed, mutation caught, smoke test green")
 

@@ -58,7 +58,7 @@ class CfStateTest(unittest.TestCase):
         state = read_state(self.cwd)
         self.assertEqual(state["current_task"]["allowed_files"],
                          ["src/app.py", "tests/test_app.py"])
-        cf(self.cwd, "complete-task")
+        cf(self.cwd, "complete-task", "--unproven", "fixture: no code runs here")
         state = read_state(self.cwd)
         self.assertIsNone(state["current_task"])
         self.assertEqual(state["tasks"][0]["status"], "done")

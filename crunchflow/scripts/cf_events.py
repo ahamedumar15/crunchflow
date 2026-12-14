@@ -89,6 +89,11 @@ EVENT_MAP = {
     "MUTATION": ("qa", "warn", "Mutation applied"),
     "MUTATION_RESULT": ("qa", "info", "Mutation outcome"),
     "TDD": ("task", "info", "TDD phase"),
+    "TDD_RED": ("task", "ok", "Red for the right reason - tests frozen"),
+    "TDD_RED_REFUSED": ("task", "deny", "Red refused"),
+    "TDD_PROVEN": ("task", "ok", "TDD proven - green, and red again on revert"),
+    "TDD_PROOF_REFUSED": ("task", "deny", "TDD proof refused"),
+    "TDD_UNPROVEN": ("task", "warn", "Task completed without a TDD proof"),
 }
 
 # "Write src/app.py (task T1)"  /  "Write src/app.py - no approved spec"
@@ -299,7 +304,8 @@ def classify(entry, stage):
             out["severity"] = "ok" if passed else "deny"
             out["title"] = "QA verdict: %s" % verdict.group(1).upper()
             out["reason"] = verdict.group("rest")
-    elif event in ("TASK_STARTED", "TASK_DONE"):
+    elif event in ("TASK_STARTED", "TASK_DONE", "TDD_RED", "TDD_RED_REFUSED", "TDD_PROVEN",
+                   "TDD_PROOF_REFUSED", "TDD_UNPROVEN"):
         out["target"] = detail.split(":")[0].split("|")[0].strip()
     return out
 

@@ -455,6 +455,10 @@ def render_developer(brief):
     out.append("- Tests (authorised at the human gate): `%s`"
                % (brief["commands"]["test"] or "(none authorised)"))
     out.append("- Boot: `%s`" % (brief["commands"]["boot"] or "(none authorised)"))
+    out.append("- Red (tests and stubs written): `%s <cf_verify.py> red` - freezes your "
+               "tests" % brief["launcher"])
+    out.append("- Proof (green): `%s <cf_verify.py> prove` - complete-task needs it"
+               % brief["launcher"])
     out.append("")
 
     if brief["qa_findings"]:

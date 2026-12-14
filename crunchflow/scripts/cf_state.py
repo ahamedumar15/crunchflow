@@ -41,7 +41,8 @@ Usage:
   python cf_state.py verify-receipt [--file R] [--trail T]  # receipt vs trail vs spec
   python cf_state.py commands [--key boot|test]    # what approval authorised QA to run
   python cf_state.py start-task --id T1 --title "..." --files "src/a.py,tests/test_a.py"
-  python cf_state.py complete-task
+  python cf_state.py complete-task [--unproven "<reason>"]  # needs cf_verify.py prove;
+                                                  # --unproven is a human's call
   python cf_state.py request-file <path> --reason "..."   # max 3 grants per task
   python cf_state.py qa-loop                      # increments; fails pipeline after 3
   python cf_state.py timings                      # measured stage durations
@@ -959,6 +960,9 @@ def cmd_start_task(args):
         existing["status"] = "in_progress"
         existing["allowed_files"] = list(files)
         existing["file_requests"] = 0
+        # A new cycle (a heal loop, or a human restarting a task whose test was
+        # wrong): red is recorded again, and nothing stays frozen from the last.
+        existing.pop("tdd", None)
     else:
         state["tasks"].append({"id": args.id, "title": args.title, "status": "in_progress",
                                "allowed_files": files, "file_requests": 0})
@@ -968,15 +972,44 @@ def cmd_start_task(args):
     print("task %s started; developer scope locked to: %s" % (args.id, files))
 
 
-def cmd_complete_task(_args):
+def tdd_problem(task):
+    """Why this task's TDD is not proven on the code as it is now, or None."""
+    tdd = task.get("tdd") or {}
+    if not tdd.get("red"):
+        return ("no red was recorded - the developer writes the tests and stubs, then "
+                "runs 'cf_verify.py red' before any implementation")
+    proof = tdd.get("proven")
+    if not proof:
+        return ("red was recorded but never proven - run 'cf_verify.py prove' once "
+                "the suite is green")
+    if proof.get("code_fingerprint") != common.code_fingerprint():
+        return ("the code or tests changed after the proof (%s) - run "
+                "'cf_verify.py prove' again" % proof.get("at"))
+    return None
+
+
+def cmd_complete_task(args):
     state = require_pipeline()
     task = state.get("current_task")
     if not task:
         sys.exit("cf_state: no current task.")
+    reason = (args.unproven or "").strip()
+    if args.unproven is not None and not reason:
+        sys.exit("cf_state: --unproven needs a reason - it is recorded in the trail.")
+    if not reason:
+        problem = tdd_problem(task)
+        if problem:
+            sys.exit("cf_state: cannot complete %s - %s. (Completing without a proof "
+                     "is a human's call: complete-task --unproven \"<reason>\".)"
+                     % (task["id"], problem))
     for t in state["tasks"]:
         if t["id"] == task["id"]:
             t["status"] = "done"
-    audit(state, "developer", "TASK_DONE", task["id"])
+    if reason:
+        audit(state, "orchestrator", "TDD_UNPROVEN",
+              "%s completed without a TDD proof - reason: %s" % (task["id"], reason))
+    audit(state, "developer", "TASK_DONE",
+          task["id"] + (": unproven" if reason else ": TDD proven"))
     state["current_task"] = None
     save(state)
     print("task %s complete." % task["id"])
@@ -1527,6 +1560,8 @@ def main():
     s.set_defaults(fn=cmd_start_task)
 
     s = sub.add_parser("complete-task")
+    s.add_argument("--unproven", metavar="REASON",
+                   help="complete without a TDD proof - a human's call, audited")
     s.set_defaults(fn=cmd_complete_task)
 
     s = sub.add_parser("request-file")

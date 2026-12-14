@@ -15,7 +15,7 @@ Setup facts:
 - **`BRIEF = PY "${CLAUDE_PLUGIN_ROOT}/scripts/cf_brief.py"`** — how the Developer and QA are given their inputs. It builds the derived context index if needed, and refuses outright if the spec on disk is not the one a human approved, so a briefing is never a way round the gate.
 - **`HANDOFF = PY "${CLAUDE_PLUGIN_ROOT}/scripts/cf_handoff.py"`** — parses every agent reply into fields. Act on the fields; never on an impression of the prose. A non-zero exit means a required field is missing: re-spawn that agent once with `HANDOFF schema <role>` in the prompt.
 - **`VERIFY = PY "${CLAUDE_PLUGIN_ROOT}/scripts/cf_verify.py"`** — the plugin runs the *approved* test command itself and keeps the log as evidence. QA's verdict is a report; this is the measurement, and `set-stage release` refuses without a passing one on the code as it is now.
-- Scripts to hand to agents: `${CLAUDE_PLUGIN_ROOT}/scripts/cf_state.py`, `${CLAUDE_PLUGIN_ROOT}/scripts/mutate.py`, `${CLAUDE_PLUGIN_ROOT}/scripts/dashboard.py`, `${CLAUDE_PLUGIN_ROOT}/scripts/cf_trace.py`, `${CLAUDE_PLUGIN_ROOT}/scripts/cf_center.py`
+- Scripts to hand to agents: `${CLAUDE_PLUGIN_ROOT}/scripts/cf_state.py`, `${CLAUDE_PLUGIN_ROOT}/scripts/cf_verify.py`, `${CLAUDE_PLUGIN_ROOT}/scripts/mutate.py`, `${CLAUDE_PLUGIN_ROOT}/scripts/dashboard.py`, `${CLAUDE_PLUGIN_ROOT}/scripts/cf_trace.py`, `${CLAUDE_PLUGIN_ROOT}/scripts/cf_center.py`
 - **One state read to start.** `CF show --projection orchestrator` — `mode` tells you whether this is `quick` (Planner gets max 3 tasks); `tasks` is your work list once the Planner has run. Bare `CF show` dumps up to 500 audit entries; avoid it.
 - Run `CF config` once and pass the roots to the Planner; the layout cannot change mid-run. (Developer and QA get theirs inside their briefings.)
 - **Do not report your own metrics.** `CF timings` derives durations, turns and tokens from the trail and transcript.
@@ -32,9 +32,9 @@ Setup facts:
 3. **Build loop — one task at a time, in order.** For each row:
    a. `CF set-stage developer`
    b. `CF start-task --id Tn --title "<title>" --files "<files from the row>"` — this locks the scope guard to those files.
-   c. `BRIEF developer --task Tn` → spawn `crunchflow-developer` with **that output verbatim**, plus the `cf_state.py` path and the reminder: failing test first.
+   c. `BRIEF developer --task Tn` → spawn `crunchflow-developer` with **that output verbatim**, plus the `cf_state.py` and `cf_verify.py` paths and the reminder: tests and stubs, `cf_verify.py red`, implement, `cf_verify.py prove`.
    d. `HANDOFF parse developer`. If it reports `CONCERNS`, surface them to the user — that field exists because a developer who thinks the spec is wrong must not be truncated.
-   e. `CF complete-task`
+   e. `CF complete-task` — it refuses unless `cf_verify.py prove` passed on the code as it is now: red for the right reason against stubs, the frozen tests unchanged, green, and red again with the task's code put back to the stubs. A refusal means the developer did not finish: re-spawn it once with the refusal verbatim. If a frozen test is wrong (the developer says so in `CONCERNS`), a human decides; re-running `CF start-task` for the task starts a new cycle. `complete-task --unproven "<reason>"` goes to the human's permission prompt and is audited — never use it to get round a refusal.
 
    The briefing already carries the task, its ACs in the spec's exact words, each allowed file's content or signatures, the launcher, the authorised commands, and any QA findings for that task. **Do not also paste the spec or the task file** — that duplication is what the briefing removes. If `BRIEF` refuses, the index cannot be trusted: fix that (`CF verify-spec`), never hand-assemble around it.
 

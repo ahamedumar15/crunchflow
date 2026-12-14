@@ -17,13 +17,14 @@ Rules (top-down, one implementation shared by the file tools and Bash):
      only in qa                                               -> DENY
   2c. Source code outside every governed root, during a run    -> DENY
   H. cf_state.py approve / set-stage --force / config changes
-     / reset from a tool call                                  -> ASK (the human's
+     / reset / complete-task --unproven from a tool call                                -> ASK (the human's
      permission prompt); a second Claude session or Python
      loading the plugin in-process                            -> DENY
   3. No code writes before the human approved the spec        -> DENY
   3b. Approved spec changed on disk (sha256 mismatch)          -> DENY code writes
   4. Code writes only happen in the developer stage           -> DENY
   5. Developer: only the current task's allowed_files         -> DENY out of scope
+  5b. Proven TDD: a test file frozen at red (cf_verify.py red) -> DENY
   6. QA: never writes code, own tests go in the QA root only  -> DENY
   7. Everything else                                          -> ALLOW (+ audit log)
 
@@ -617,6 +618,20 @@ def evaluate(ck, rel, tool, state, cwd, config, actor=None):
                     "BLOCKED",
                     "%s %s - outside task %s scope %s"
                     % (tool, rel, task.get("id", "?"), sorted(raw_allowed)))
+        # Rule 5b - proven TDD: once red is recorded (cf_verify.py red), the
+        # task's test files are frozen by sha256. The tests that were red are
+        # the tests that must go green; weakening one to pass is the cheat.
+        red = ((task.get("tdd") or {}).get("red") or {})
+        frozen = {casekey(str(k).replace("\\", "/").lstrip("./"))
+                  for k in (red.get("frozen_tests") or {})}
+        if ck in frozen:
+            return (DENY,
+                    "'%s' was frozen when task %s recorded red. The tests that failed "
+                    "are the tests that must pass - implement the code instead. If the "
+                    "test itself is wrong, stop and say so in CONCERNS; a human "
+                    "restarts the task." % (rel, task.get("id", "?")),
+                    "BLOCKED",
+                    "%s %s - test frozen at red (task %s)" % (tool, rel, task.get("id", "?")))
         return (ALLOW, "", "ALLOWED", "%s %s (task %s)" % (tool, rel, task.get("id", "?")))
 
     # Rule 7 - default: allow; code-adjacent writes still leave a trace.
@@ -1107,6 +1122,9 @@ def human_only_action(script_args):
         return "force a stage transition"
     if sub == "config" and any(o != "--help" for o in options):
         return "change the governed layout"
+    if sub == "complete-task" and any(len(o) > 2 and "--unproven".startswith(o)
+                                      for o in options):
+        return "complete a task without a TDD proof"
     return None
 
 

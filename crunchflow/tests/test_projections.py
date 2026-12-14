@@ -140,7 +140,7 @@ class ProjectionTest(unittest.TestCase):
         h.cf(self.cwd, "set-stage", "developer")
         h.cf(self.cwd, "start-task", "--id", "T1", "--title", "x",
              "--files", "src/app.py")
-        h.cf(self.cwd, "complete-task")
+        h.cf(self.cwd, "complete-task", "--unproven", "fixture: no code runs here")
         task = self.show("--projection", "orchestrator")["tasks"][0]
         self.assertEqual(sorted(task), ["allowed_files", "id", "status", "title"])
 

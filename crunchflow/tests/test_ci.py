@@ -61,7 +61,7 @@ class CiCheckTest(unittest.TestCase):
         h.cf(self.cwd, "set-stage", "developer", "--force")
         h.cf(self.cwd, "start-task", "--id", "T1", "--title", "skeleton",
              "--files", "src/app.py,tests/test_app.py")
-        h.cf(self.cwd, "complete-task")
+        h.cf(self.cwd, "complete-task", "--unproven", "fixture: no code runs here")
         h.cf(self.cwd, "log", "qa", "VERDICT", "--detail", "%s - checked" % verdict)
         h.cf(self.cwd, "end", "--status", status)
 

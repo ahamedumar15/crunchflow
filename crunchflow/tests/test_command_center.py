@@ -89,7 +89,7 @@ class CommandCenterTest(unittest.TestCase):
         h.write_doc(self.cwd, "tests/test_app.py", "def test_a():\n    pass\n")
         h.gate(self.cwd, "src/app.py")                     # allowed: in scope
         h.gate(self.cwd, "src/secrets.py")                 # denied: out of scope
-        h.cf(self.cwd, "complete-task")
+        h.cf(self.cwd, "complete-task", "--unproven", "fixture: no code runs here")
         subprocess.run([sys.executable, INDEX, "build"], cwd=self.cwd,
                        capture_output=True)
 

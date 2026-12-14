@@ -49,10 +49,10 @@ class ReceiptTest(unittest.TestCase):
              "--files", "src/app.py,tests/test_app.py")
         h.gate(self.cwd, self.path("src/other.py"))                    # BLOCKED
         h.cf(self.cwd, "request-file", "src/util.py", "--reason", "shared helper")
-        h.cf(self.cwd, "complete-task")
+        h.cf(self.cwd, "complete-task", "--unproven", "fixture: no code runs here")
         h.cf(self.cwd, "start-task", "--id", "T2", "--title", "totals",
              "--files", "src/totals.py")
-        h.cf(self.cwd, "complete-task")
+        h.cf(self.cwd, "complete-task", "--unproven", "fixture: no code runs here")
         h.cf(self.cwd, "log", "qa", "VERDICT", "--detail", "PASS - 7 passed, mutation caught")
         return h.cf(self.cwd, "end", "--status", "done")
 
