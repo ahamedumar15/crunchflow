@@ -285,7 +285,8 @@ class CommitByDefaultTest(unittest.TestCase):
         with open(self.ignore, encoding="utf-8") as f:
             rules = [ln.strip() for ln in f if ln.strip() and not ln.startswith("#")]
         self.assertEqual(rules[0], "*")
-        for kept in ("!.gitignore", "!receipt.json", "!audit.jsonl", "!config.json"):
+        for kept in ("!.gitignore", "!receipt.json", "!audit.jsonl", "!config.json",
+                     "!evidence/", "!evidence/*"):
             self.assertIn(kept, rules)
         self.assertNotIn("!state.json", rules)
 

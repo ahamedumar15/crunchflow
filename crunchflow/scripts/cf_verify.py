@@ -328,10 +328,7 @@ def audit_problem(state, current, cwd=None):
 
 # A red test must fail because the behaviour is missing. These failures mean
 # the harness is broken instead - and a test failing for them turns green the
-# moment the file exists, whatever it asserts. The patterns are adapted from
-# Proofline's WRONG_REASON (scripts/test_results.py, https://proofline.click),
-# MIT licence, Copyright (c) 2026 The Proofline authors. The stub-first rule,
-# the freeze and the revert check are CrunchFlow's own.
+# moment the file exists, whatever it asserts.
 WRONG_REASON = [
     ("the code or a test does not parse or compile",
      re.compile(r"\bSyntaxError\b|\bIndentationError\b|\bTabError\b"

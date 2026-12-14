@@ -1005,6 +1005,8 @@ def cmd_complete_task(args):
     for t in state["tasks"]:
         if t["id"] == task["id"]:
             t["status"] = "done"
+            if reason:          # the receipt carries the human's reason
+                t.setdefault("tdd", {})["unproven"] = reason
     if reason:
         audit(state, "orchestrator", "TDD_UNPROVEN",
               "%s completed without a TDD proof - reason: %s" % (task["id"], reason))
@@ -1445,12 +1447,16 @@ GITIGNORE = """\
 #   receipt.json  - what was approved and the scopes the run was held to
 #   audit.jsonl   - the hash-chained trail the receipt commits to
 #   config.json   - the governed layout
+#   evidence/     - the measured logs (test runs, TDD red/green/revert), which
+#                   the receipt re-hashes when it is checked
 # Everything else here is local working state.
 *
 !.gitignore
 !receipt.json
 !audit.jsonl
 !config.json
+!evidence/
+!evidence/*
 """
 
 

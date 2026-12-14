@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import helpers as h  # noqa: E402
@@ -39,7 +40,9 @@ def verify(cwd, *args):
                           capture_output=True, text=True, encoding="utf-8", timeout=300)
 
 
-class ProvenTDD(unittest.TestCase):
+class Fixture(unittest.TestCase):
+    """An approved run in the developer stage with task T1 started. No tests."""
+
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self.cwd = self._tmp.name
@@ -83,6 +86,8 @@ class ProvenTDD(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         return r
 
+
+class ProvenTDD(Fixture):
     # --- red -------------------------------------------------------------
 
     def test_red_against_stubs_is_recorded_and_freezes_the_tests(self):
@@ -270,6 +275,75 @@ class ProvenTDD(unittest.TestCase):
                 self.assertEqual(h.decision(result), "ask")
         result = h.bash_gate(self.cwd, 'python "%s" complete-task' % h.CF)
         self.assertEqual(h.decision(result), "allow")
+
+
+class TheReceiptCarriesTheProof(Fixture):
+    """The receipt records each task's TDD, its logs are re-hashed when it is
+    checked, and the CI check fails a completed task with no record."""
+
+    def finish(self):
+        h.cf(self.cwd, "log", "qa", "VERDICT", "--detail", "PASS - fixture")
+        h.cf(self.cwd, "end", "--status", "done")
+        with open(os.path.join(self.cwd, ".crunchflow", "receipt.json"),
+                  encoding="utf-8") as f:
+            return json.load(f)
+
+    def ci(self, *changed):
+        sys.path.insert(0, os.path.join(h.ROOT, "scripts"))
+        import cf_ci
+        return cf_ci.check(list(changed) or ["src/app.py", ".crunchflow/receipt.json"],
+                           cwd=self.cwd)
+
+    def test_a_proven_task_carries_its_logs_and_frozen_tests(self):
+        self.proven()
+        h.cf(self.cwd, "complete-task")
+        tdd = self.finish()["tasks"][0]["tdd"]
+        self.assertEqual(tdd["status"], "proven")
+        self.assertEqual(list(tdd["frozen_tests"]), ["tests/test_app.py"])
+        for phase in ("red", "green", "revert"):
+            self.assertTrue(tdd[phase]["log"].startswith(".crunchflow/evidence/tdd-T1-"))
+            self.assertEqual(len(tdd[phase]["log_sha256"]), 64)
+        self.assertEqual(tdd["green"]["exit_code"], 0)
+        self.assertNotEqual(tdd["revert"]["exit_code"], 0)
+        r = h.cf(self.cwd, "verify-receipt", check=False)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("TDD: 1 of 1 task(s) proven", r.stdout)
+        self.assertEqual(self.ci()["problems"], [])
+
+    def test_an_edited_tdd_log_fails_the_receipt_and_ci(self):
+        self.proven()
+        h.cf(self.cwd, "complete-task")
+        log = self.finish()["tasks"][0]["tdd"]["revert"]["log"]
+        with open(os.path.join(self.cwd, *log.split("/")), "a", encoding="utf-8") as f:
+            f.write("OK\n")
+        r = h.cf(self.cwd, "verify-receipt", check=False)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("TDD revert log for T1", r.stdout + r.stderr)
+        self.assertTrue(any("TDD revert log" in p for p in self.ci()["problems"]))
+
+    def test_an_unproven_task_is_a_note_with_its_reason(self):
+        h.cf(self.cwd, "complete-task", "--unproven", "config-only task")
+        tdd = self.finish()["tasks"][0]["tdd"]
+        self.assertEqual(tdd, {"status": "unproven", "reason": "config-only task"})
+        result = self.ci()
+        self.assertEqual(result["problems"], [])
+        self.assertTrue(any("T1 completed UNPROVEN" in n and "config-only task" in n
+                            for n in result["notes"]))
+
+    def test_ci_fails_a_done_task_with_no_tdd_record(self):
+        sys.path.insert(0, os.path.join(h.ROOT, "scripts"))
+        import cf_ci
+        receipt = {"kind": "pipeline", "run": {"status": "done"}, "layout": {
+            "code_roots": ["src"], "test_roots": ["tests"]},
+            "tasks": [{"id": "T1", "status": "done", "allowed_files": ["src/app.py"],
+                       "tdd": {"status": "none"}},
+                      {"id": "T2", "status": "done", "allowed_files": ["src/b.py"]}]}
+        h.write_doc(self.cwd, ".crunchflow/receipt.json", json.dumps(receipt))
+        with unittest.mock.patch("cf_receipt.verify", return_value=([], [])):
+            result = cf_ci.check(["src/app.py", ".crunchflow/receipt.json"], cwd=self.cwd)
+        self.assertEqual(len(result["problems"]), 1)
+        self.assertIn("T1 completed with no TDD record", result["problems"][0])
+        self.assertNotIn("T2", result["problems"][0])     # a receipt from before TDD
 
 
 class ReadingTheOutput(unittest.TestCase):

@@ -13,6 +13,9 @@ records
   * QA's verdict, labelled as QA's own report - and beside it, when the
     plugin ran the approved tests itself (cf_verify.py, IMP-3), the measured
     evidence: exit codes, mutation outcomes, and each log's sha256,
+  * each task's TDD record: proven (the red, green and revert-check logs with
+    their sha256, and the test files frozen at red), unproven with the
+    reason a human gave, or none,
   * the audit trail's hash-chain head and entry count at the moment of issue.
 
 **Binding, both ways.** The receipt commits to the trail: the trail must go on
@@ -149,6 +152,45 @@ def _evidence(state, cwd):
     return out
 
 
+TDD_KEEP = ("log", "log_sha256", "exit_code", "timed_out", "counts", "failing", "at")
+
+
+def _tdd(task):
+    """A task's TDD record for the receipt: proven, unproven or none.
+
+    Only the latest cycle counts: a heal loop starts a new one, and the proof
+    that matters is the one the task was completed on.
+    """
+    tdd = task.get("tdd") or {}
+    proof = tdd.get("proven")
+    if proof:
+        red = tdd.get("red") or {}
+        return {
+            "status": "proven",
+            "frozen_tests": dict(red.get("frozen_tests") or {}),
+            "red": dict((k, red.get(k)) for k in TDD_KEEP),
+            "green": dict((k, (proof.get("green") or {}).get(k)) for k in TDD_KEEP),
+            "revert": dict((k, (proof.get("revert") or {}).get(k)) for k in TDD_KEEP),
+            "code_fingerprint": proof.get("code_fingerprint"),
+            "proven_at": proof.get("at"),
+        }
+    if tdd.get("unproven"):
+        return {"status": "unproven", "reason": tdd["unproven"]}
+    return {"status": "none"}
+
+
+def tdd_logs(receipt):
+    """[(task id, phase, log, sha256)] for every TDD log a receipt names."""
+    out = []
+    for task in receipt.get("tasks") or []:
+        tdd = task.get("tdd") or {}
+        for phase in ("red", "green", "revert"):
+            entry = tdd.get(phase) or {}
+            if entry.get("log"):
+                out.append((task.get("id"), phase, entry["log"], entry.get("log_sha256")))
+    return out
+
+
 def build(state, cwd=None, issued_at=None):
     """The receipt for the run in `state`, as it stands on disk right now."""
     trail = common.audit_path(cwd)
@@ -206,7 +248,8 @@ def build(state, cwd=None, issued_at=None):
         receipt["tasks"] = [
             {"id": t.get("id"), "title": t.get("title"), "status": t.get("status"),
              "allowed_files": list(t.get("allowed_files") or []),
-             "grants_used": t.get("file_requests", 0)}
+             "grants_used": t.get("file_requests", 0),
+             "tdd": _tdd(t)}
             for t in state.get("tasks") or []
         ]
         receipt["qa"] = dict(_qa_verdict(state, entries, cwd),
@@ -243,6 +286,24 @@ def spec_matches(rel, approved, cwd=None):
         if hashlib.sha256(variant).hexdigest() == approved:
             return "line-endings"
     return False
+
+
+def tdd_notes(receipt):
+    """One line on how many tasks were proven, and each one that was not."""
+    tasks = receipt.get("tasks") or []
+    if not tasks:
+        return []
+    records = [(t.get("id"), t.get("tdd")) for t in tasks]
+    if all(record is None for _id, record in records):
+        return ["TDD: this receipt predates proven TDD - no task carries a record"]
+    proven = [i for i, r in records if (r or {}).get("status") == "proven"]
+    notes = ["TDD: %d of %d task(s) proven - red against stubs, green, and red again "
+             "with the code reverted" % (len(proven), len(tasks))]
+    for task_id, record in records:
+        if (record or {}).get("status") == "unproven":
+            notes.append("TDD: %s completed UNPROVEN by a human's decision - reason: %s"
+                         % (task_id, record.get("reason")))
+    return notes
 
 
 def verify(receipt_file, trail_file, cwd=None):
@@ -336,6 +397,21 @@ def verify(receipt_file, trail_file, cwd=None):
         if actual != item.get("sha256"):
             problems.append("evidence log %s no longer matches its recorded sha256 - "
                             "it was edited after the run" % item.get("log"))
+
+    # 6. Every TDD log is still the bytes that were measured.
+    for task_id, phase, log, sha in tdd_logs(receipt):
+        path = os.path.join(base, *log.split("/"))
+        try:
+            with open(path, "rb") as f:
+                actual = hashlib.sha256(f.read()).hexdigest()
+        except OSError:
+            problems.append("TDD %s log for %s (%s) is missing" % (phase, task_id, log))
+            continue
+        if actual != sha:
+            problems.append("TDD %s log for %s (%s) no longer matches its recorded "
+                            "sha256 - it was edited after the run" % (phase, task_id, log))
+    if receipt.get("kind") == "pipeline":
+        notes += tdd_notes(receipt)
 
     qa = receipt.get("qa") or {}
     if receipt.get("kind") == "pipeline":

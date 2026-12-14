@@ -19,7 +19,12 @@ It fails (exit 1) when
   * governed files changed and the pull request does not carry a receipt for
     them (the receipt is not in the diff), or
   * the run did not finish (`failed`, or a session still open), or QA's own
-    report says FAIL.
+    report says FAIL, or
+  * a completed task has no TDD record: neither a proof (red against stubs,
+    green, red again with the code reverted - its logs re-hashed by the
+    receipt check) nor a human's recorded decision to complete it unproven.
+    An unproven task with its reason is a note, not a failure: that call was
+    made at the human's permission prompt, and the PR shows it.
 
 Exit 2 means it could not run at all (no git, a bad ref). Paths outside every
 governed root - docs, README, CI config - are listed, never judged: the gate
@@ -164,6 +169,14 @@ def check(changed, cwd=None):
     verdict = (receipt.get("qa") or {}).get("verdict")
     if kind == "pipeline" and verdict == "FAIL":
         result["problems"].append("QA's own report says FAIL")
+    if kind == "pipeline":
+        unrecorded = [t.get("id") for t in receipt.get("tasks") or []
+                      if t.get("status") == "done"
+                      and (t.get("tdd") or {}).get("status") == "none"]
+        if unrecorded:
+            result["problems"].append(
+                "task(s) %s completed with no TDD record - neither proven nor "
+                "completed unproven by a human" % ", ".join(unrecorded))
     return result
 
 

@@ -3,7 +3,8 @@ description: >
   Hold a pull request to the CrunchFlow run that produced it - the receipt
   must check out against the committed audit trail and the approved spec, and
   every changed file under a governed root must be inside the scopes the run
-  was held to.
+  was held to, and every completed task must carry its TDD proof (or a
+  human's recorded decision to complete it unproven).
 branding:
   icon: shield
   color: purple
